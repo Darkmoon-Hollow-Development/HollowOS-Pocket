@@ -1,0 +1,4836 @@
+-- HollowOS Pocket 1.0.0 installer  |  Darkmoon Hollow Development
+-- Usage:  installer            install or update HollowOS
+--         installer display    set this computer up as a HollowOS Display (remote monitors)
+--         installer uninstall  remove HollowOS (keeps your other files)
+
+local VERSION = "1.0.0"
+local FILES = {
+  { path = "hollow/boot.lua", data = [[
+-- HollowOS boot: splash, first-run setup, login, then the desktop.
+-- Darkmoon Hollow Development
+
+local ROOT = "/hollow"
+local VERSION = "1.19.1"
+local CONFIG = ROOT .. "/data/config"
+local bootShell = shell
+
+-- An edition (like HollowOS Pocket) ships a profile.lua: its name, version, repo, apps and services.
+local PROFILE = nil
+if fs.exists(ROOT .. "/profile.lua") then
+  local ok, p = pcall(dofile, ROOT .. "/profile.lua")
+  if ok and type(p) == "table" then PROFILE = p end
+end
+if PROFILE and PROFILE.version then VERSION = PROFILE.version end
+local NAME = (PROFILE and PROFILE.name) or "HollowOS"
+
+if not term.isColour() then
+  print("HollowOS needs an Advanced Computer (colour + mouse).")
+  return
+end
+
+local theme = dofile(ROOT .. "/lib/theme.lua")
+local ui = dofile(ROOT .. "/lib/ui.lua")
+local sha256 = dofile(ROOT .. "/lib/sha256.lua")
+ui.init(theme)
+
+-- Config ---------------------------------------------------------------------
+
+local defaults = { accent = "moonfire", splash = true, requireLogin = true }
+
+local function loadConfig()
+  local cfg
+  if fs.exists(CONFIG) then
+    local f = fs.open(CONFIG, "r")
+    cfg = textutils.unserialize(f.readAll())
+    f.close()
+  end
+  cfg = type(cfg) == "table" and cfg or {}
+  -- the edition's own defaults first (a table is copied, so it can be changed later)
+  for k, v in pairs(PROFILE and PROFILE.defaults or {}) do
+    if cfg[k] == nil then cfg[k] = type(v) == "table" and textutils.unserialize(textutils.serialize(v)) or v end
+  end
+  for k, v in pairs(defaults) do if cfg[k] == nil then cfg[k] = v end end
+  return cfg
+end
+
+local config = loadConfig()
+
+local function saveConfig()
+  local f = fs.open(CONFIG, "w")
+  f.write(textutils.serialize(config))
+  f.close()
+end
+
+local function newSalt()
+  math.randomseed(os.epoch("utc") + os.getComputerID())
+  local t = {}
+  for i = 1, 16 do t[i] = string.format("%02x", math.random(0, 255)) end
+  return table.concat(t)
+end
+
+local function setPassword(pw)
+  if not pw or pw == "" then
+    config.salt, config.hash = nil, nil
+  else
+    config.salt = newSalt()
+    config.hash = sha256(config.salt .. pw)
+  end
+  saveConfig()
+end
+
+local function checkPassword(pw)
+  if not config.hash then return true end
+  return sha256(config.salt .. (pw or "")) == config.hash
+end
+
+-- Accounts. The owner is config.user / config.hash (always an admin). config.users holds the
+-- others: { name, salt, hash, role = "admin" | "user" | "guest" }.
+config.users = config.users or {}
+local ROLES = {
+  admin = nil, -- everything
+  -- users: everything except changing the computer itself
+  user = { settings = false, terminal = false, lua = false, automation = false, monitors = false, devices = false, redstone = false },
+  -- guests: only harmless apps
+  guest = { map = true, world = true, todo = true, chat = true, calculator = true, timers = true, whatsnew = true, alerts = true, notes = true, browser = true },
+}
+local current = { name = nil, role = "admin" } -- name nil: the owner (config.user, set during setup)
+
+local function accounts()
+  local list = { { name = config.user or "owner", role = "admin", owner = true } }
+  for _, u in ipairs(config.users) do list[#list + 1] = u end
+  return list
+end
+
+local function checkAccount(acc, pw)
+  if acc.owner then return checkPassword(pw) end
+  if not acc.hash then return true end
+  return sha256(acc.salt .. (pw or "")) == acc.hash
+end
+
+-- Display: the computer's own screen, or a monitor picked in the Monitors app.
+local native, displayName = term.native(), nil
+if config.display and peripheral.getType(config.display) == "monitor" then
+  local mon = peripheral.wrap(config.display)
+  if mon.isColour() then
+    for _, scale in ipairs({ 1, 0.5 }) do
+      mon.setTextScale(scale)
+      local w, h = mon.getSize()
+      if w >= 39 and h >= 13 then break end
+    end
+    native, displayName = mon, config.display
+  end
+end
+
+if displayName then
+  -- leave a note on the computer's own screen
+  local n = term.native()
+  theme.apply(n)
+  n.setBackgroundColor(theme.bg)
+  n.clear()
+  n.setCursorPos(2, 2)
+  n.setTextColor(theme.accent)
+  n.write("HollowOS")
+  n.setTextColor(theme.text)
+  n.setCursorPos(2, 4)
+  n.write("The desktop is on monitor " .. displayName .. ".")
+  n.setCursorPos(2, 5)
+  n.write("Touch the monitor; type here.")
+  n.setCursorPos(2, 7)
+  n.setTextColor(theme.dim)
+  n.write("Change it in the Monitors app.")
+  -- touching that monitor works like clicking
+  local yield = coroutine.yield
+  os.pullEventRaw = function(filter)
+    while true do
+      local ev = table.pack(yield())
+      if ev[1] == "monitor_touch" and ev[2] == displayName then
+        os.queueEvent("mouse_up", 1, ev[3], ev[4])
+        ev = { "mouse_click", 1, ev[3], ev[4], n = 4 }
+      end
+      if filter == nil or ev[1] == filter or ev[1] == "terminate" then
+        return table.unpack(ev, 1, ev.n)
+      end
+    end
+  end
+end
+term.redirect(native)
+
+theme.apply(native)
+theme.setAccent(config.accent)
+
+-- Native-screen helpers ------------------------------------------------------
+
+local W, H = native.getSize()
+local hollow -- the API table, filled in further down (the lock screen reads it)
+
+local function starfield()
+  ui.fill(1, 1, W, H, theme.bg)
+  local seed = 7 + os.getComputerID()
+  local function rnd(n) seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n end
+  for _ = 1, math.floor(W * H / 22) do
+    local x, y = rnd(W) + 1, rnd(H) + 1
+    local big = rnd(5) == 0
+    ui.text(x, y, big and "+" or ".", big and theme.moon or theme.panel, theme.bg)
+  end
+end
+
+local function confirmNative(title, msg)
+  local prev = term.redirect(native)
+  local pe = os.pullEvent
+  os.pullEvent = os.pullEventRaw -- Ctrl+T must not kill the desktop
+  local ok, r = pcall(ui.confirm, title, msg)
+  os.pullEvent = pe
+  term.redirect(prev)
+  return ok and r
+end
+
+-- Splash -----------------------------------------------------------------------
+
+local function splash()
+  starfield()
+  local art = H >= 16 and ui.moonBig or ui.moonSmall
+  local top = math.max(1, math.floor((H - (#art + 6)) / 2))
+  ui.drawArt(math.floor((W - #art[1]) / 2) + 1, top, art, theme.moon)
+  local ty = top + #art + 1
+  ui.fill(1, ty, W, 4, theme.bg)
+  ui.center(ty, W >= 24 and "D A R K M O O N   H O L L O W" or "DARKMOON HOLLOW", theme.text, theme.bg)
+  ui.center(ty + 1, NAME .. " " .. VERSION, theme.accent, theme.bg)
+  local bw = math.min(30, W - 6)
+  local bx = math.floor((W - bw) / 2) + 1
+  ui.fill(bx, ty + 3, bw, 1, theme.panel)
+  ui.center(H, "Press S for a safe shell", theme.dim, theme.bg)
+
+  local safe = false
+  local step = 0
+  local timer = os.startTimer(0.05)
+  while step < bw do
+    local e, a = os.pullEventRaw()
+    if e == "timer" and a == timer then
+      step = step + math.max(1, math.floor(bw / 20))
+      ui.fill(bx, ty + 3, math.min(step, bw), 1, theme.accent)
+      timer = os.startTimer(0.05)
+    elseif (e == "key" and a == keys.s) or (e == "char" and a == "s") then
+      safe = true
+    end
+  end
+  sleep(0.15)
+  return safe
+end
+
+-- Login ------------------------------------------------------------------------
+
+-- Draws the login card. Returns the password field position and buttons.
+local function loginCard(title, sub)
+  starfield()
+  local cw = math.min(W - 2, 34)
+  local ch = 11
+  local cx = math.floor((W - cw) / 2) + 1
+  local cy = math.max(1, math.floor((H - ch) / 2))
+  ui.fill(cx, cy, cw, ch, theme.panel)
+  ui.fill(cx, cy, cw, 1, theme.bar)
+  ui.text(cx, cy, " ", nil, theme.accent)
+  ui.text(cx + 2, cy, "Darkmoon Hollow", theme.text, theme.bar)
+  ui.drawArt(cx + 2, cy + 2, ui.moonSmall, theme.moon, theme.bg)
+  ui.text(cx + 10, cy + 2, ui.trunc(title, cw - 12), theme.text, theme.panel)
+  ui.text(cx + 10, cy + 3, ui.trunc(sub or "", cw - 12), theme.dim, theme.panel)
+  ui.text(cx + 10, cy + 4, ui.trunc(os.getComputerLabel() or ("Computer #" .. os.getComputerID()), cw - 12), theme.dim, theme.panel)
+  local field = { x = cx + 2, y = cy + 7, w = cw - 4 }
+  ui.text(cx + 2, cy + 6, "Password", theme.dim, theme.panel)
+  ui.fill(field.x, field.y, field.w, 1, theme.bg)
+  local status = { x = cx + 2, y = cy + 8, w = cw - 4 }
+  local btns = ui.buttonRow(cx + 2, cy + 9, {
+    { id = "go", label = "Unlock" },
+    { id = "reboot", label = "Restart", bg = theme.bg, fg = theme.text },
+    { id = "off", label = "Off", bg = theme.bg, fg = theme.err },
+  }, cx + cw - 2)
+  -- on the lock screen (services running): what's going on, without unlocking
+  local bits = {}
+  local n = hollow and hollow.notices
+  if n and n.unread > 0 then bits[#bits + 1] = { n.unread .. " alert" .. (n.unread == 1 and "" or "s"), colors.yellow } end
+  if hollow and hollow.security and hollow.security.locked then bits[#bits + 1] = { "LOCKDOWN", theme.err } end
+  local p = hollow and hollow.power
+  if p and p.capacity > 0 then
+    local pct = math.floor(p.stored / p.capacity * 100)
+    bits[#bits + 1] = { "Power " .. pct .. "%", pct < 15 and theme.err or theme.ok }
+  end
+  local g = hollow and hollow.sgc and hollow.sgc.state
+  if g then
+    local st = g.incoming and "INCOMING" or (g.open and "open" or (g.dialing and "dialing" or "idle"))
+    bits[#bits + 1] = { "Gate " .. st, g.incoming and theme.err or theme.moon }
+  end
+  local a = hollow and hollow.automation
+  if a and #a.intruders > 0 then bits[#bits + 1] = { "Intruder: " .. a.intruders[1], theme.err } end
+  if #bits > 0 then
+    ui.fill(1, H, W, 1, theme.bar)
+    local x = 2
+    for _, b in ipairs(bits) do
+      if x + #b[1] > W then break end
+      ui.text(x, H, b[1], b[2], theme.bar)
+      x = x + #b[1] + 3
+    end
+  end
+  return field, status, btns
+end
+
+local function login(title, sub)
+  local list = accounts()
+  local pick = 1
+  for i, acc in ipairs(list) do if acc.name == (current.name or config.user) then pick = i end end
+  local field, status, btns, userBtn
+  local function card()
+    local acc = list[pick]
+    field, status, btns = loginCard(title or ("Welcome back, " .. (acc.name or "friend")), sub or "Enter your password")
+    userBtn = nil
+    if #list > 1 then
+      -- more than one account: click the name to switch
+      local t = " " .. ui.trunc(acc.name, field.w - 12) .. " (" .. acc.role .. ") \16 "
+      ui.text(field.x + field.w - #t, field.y - 1, t, theme.onAccent, theme.accent)
+      userBtn = { x = field.x + field.w - #t, y = field.y - 1, w = #t, h = 1 }
+    end
+  end
+  card()
+  local buf = ""
+  while true do
+    local v, click = ui.input(field.x, field.y, field.w, { mask = "\7", bg = theme.bg, raw = true, default = buf })
+    local action
+    if v then action = "go"; buf = v
+    else
+      buf = click.buf
+      action = ui.hitAny(btns, click.x, click.y)
+      if not action and userBtn and ui.hit(userBtn, click.x, click.y) then action = "user" end
+    end
+    if action == "user" then
+      pick = pick % #list + 1
+      buf = ""
+      card()
+    elseif action == "go" then
+      if checkAccount(list[pick], buf) then
+        local changed = (current.name or config.user) ~= list[pick].name
+        current = { name = (not list[pick].owner) and list[pick].name or nil, role = list[pick].role }
+        if changed and hollow and hollow.redraw then hollow.redraw() end
+        return true
+      end
+      buf = ""
+      ui.fill(status.x, status.y, status.w, 1, theme.panel)
+      ui.text(status.x, status.y, "Incorrect password", theme.err, theme.panel)
+    elseif action == "reboot" then os.reboot()
+    elseif action == "off" then os.shutdown()
+    end
+  end
+end
+
+local function lockScreen()
+  if config.hash then
+    login("Locked", "Signed in as " .. (current.name or config.user or "user"))
+  else
+    local field, status, btns = loginCard("Locked", "No password set")
+    ui.fill(field.x, field.y - 1, field.w, 2, theme.panel)
+    ui.text(field.x, field.y, "Click Unlock or press Enter", theme.dim, theme.panel)
+    while true do
+      local e, a, x, y = os.pullEventRaw()
+      if (e == "key" and (a == keys.enter or a == keys.numPadEnter)) then break end
+      if e == "mouse_click" then
+        local id = ui.hitAny(btns, x, y)
+        if id == "go" then break
+        elseif id == "reboot" then os.reboot()
+        elseif id == "off" then os.shutdown() end
+      end
+    end
+  end
+end
+
+-- First-run setup --------------------------------------------------------------
+
+local function setupStep(step, total, heading, help, default, mask)
+  starfield()
+  local cw = math.min(W - 2, 40)
+  local ch = 10
+  local cx = math.floor((W - cw) / 2) + 1
+  local cy = math.max(1, math.floor((H - ch) / 2))
+  ui.fill(cx, cy, cw, ch, theme.panel)
+  ui.fill(cx, cy, cw, 1, theme.bar)
+  ui.text(cx, cy, " ", nil, theme.accent)
+  ui.text(cx + 2, cy, "Welcome to " .. NAME, theme.text, theme.bar)
+  local stepTxt = step .. "/" .. total
+  ui.text(cx + cw - #stepTxt - 1, cy, stepTxt, theme.dim, theme.bar)
+  ui.text(cx + 2, cy + 2, ui.trunc(heading, cw - 4), theme.text, theme.panel)
+  local lines = ui.wrap(help, cw - 4)
+  for i = 1, math.min(2, #lines) do ui.text(cx + 2, cy + 2 + i, lines[i], theme.dim, theme.panel) end
+  local fy = cy + 6
+  ui.fill(cx + 2, fy, cw - 4, 1, theme.bg)
+  local next = ui.button(cx + cw - 8, cy + 8, "Next")
+  local buf = default or ""
+  while true do
+    local v, click = ui.input(cx + 2, fy, cw - 4, { default = buf, mask = mask, bg = theme.bg, raw = true })
+    if v then return v end
+    buf = click.buf
+    if ui.hit(next, click.x, click.y) then return buf end
+  end
+end
+
+local function firstRunSetup()
+  local label = setupStep(1, 3, "Name this computer",
+    "Shown on the login screen and to other computers.",
+    os.getComputerLabel() or ("Hollow-" .. os.getComputerID()))
+  if label ~= "" then os.setComputerLabel(label) end
+
+  local user
+  repeat
+    user = setupStep(2, 3, "Choose a username", "This is how HollowOS greets you.", "")
+  until user ~= ""
+  config.user = user
+
+  while true do
+    local pw = setupStep(3, 3, "Set a password", "Leave empty for no password. You can change it in Settings.", "", "\7")
+    if pw == "" then
+      config.requireLogin = false
+      setPassword(nil)
+      break
+    end
+    local again = setupStep(3, 3, "Confirm your password", "Type the same password again.", "", "\7")
+    if again == pw then
+      config.requireLogin = true
+      setPassword(pw)
+      break
+    end
+  end
+  config.setupDone = true
+  saveConfig()
+end
+
+-- Apps ---------------------------------------------------------------------------
+
+local apps = {
+  { id = "files",     name = "Files",     icon = "[]", bg = colors.purple,    fg = colors.white },
+  { id = "terminal",  name = "Terminal",  icon = ">_", bg = colors.gray,      fg = colors.lime },
+  { id = "editor",    name = "Editor",    icon = "Ed", bg = colors.magenta,   fg = colors.white },
+  { id = "browser",   name = "Browser",   icon = "//", bg = colors.white,     fg = colors.black },
+  { id = "colony",    name = "Colony",    icon = "MC", bg = colors.orange,    fg = colors.white },
+  { id = "map",       name = "Map",       icon = "N+", bg = colors.gray,      fg = colors.yellow },
+  { id = "stargate",  name = "Stargate",  icon = "()", bg = colors.lightBlue, fg = colors.black },
+  { id = "security",  name = "Security",  icon = "!!", bg = colors.yellow,    fg = colors.black },
+  { id = "storage",   name = "Storage",   icon = "RS", bg = colors.brown,     fg = colors.white },
+  { id = "fusion",    name = "Fusion",    icon = "Fu", bg = colors.cyan,      fg = colors.black },
+  { id = "power",     name = "Power",     icon = "+-", bg = colors.red,       fg = colors.yellow },
+  { id = "automation", name = "Automate",   icon = "=>", bg = colors.purple,   fg = colors.yellow },
+  { id = "monitors",  name = "Monitors",  icon = "TV", bg = colors.pink,      fg = colors.black },
+  { id = "lua",       name = "Lua",       icon = "Lu", bg = colors.blue,      fg = colors.lightBlue },
+  { id = "system",    name = "System",    icon = "%%", bg = colors.green,      fg = colors.black },
+  { id = "devices",   name = "Devices",   icon = "<>", bg = colors.orange,    fg = colors.black },
+  { id = "redstone",  name = "Redstone",  icon = "Rd", bg = colors.red,       fg = colors.white },
+  { id = "chat",      name = "Chat",      icon = "@",  bg = colors.lime,     fg = colors.black },
+  { id = "chests",    name = "Chests",    icon = "[=", bg = colors.brown,     fg = colors.yellow },
+  { id = "base",      name = "Base",      icon = "<>", bg = colors.purple,    fg = colors.white },
+  { id = "turtles",   name = "Turtles",   icon = "T>", bg = colors.green,     fg = colors.black },
+  { id = "todo",      name = "To-do",     icon = "[x", bg = colors.lime,      fg = colors.black },
+  { id = "world",     name = "World",     icon = "~*", bg = colors.lightBlue, fg = colors.black },
+  { id = "timers",    name = "Timers",    icon = "(:", bg = colors.cyan,      fg = colors.black },
+  { id = "calculator", name = "Calc",     icon = "+=", bg = colors.gray,      fg = colors.white },
+  { id = "notes",     name = "Notes",     icon = "N:", bg = colors.white,     fg = colors.purple },
+  { id = "whatsnew",  name = "Changes",   icon = "*!", bg = colors.magenta, fg = colors.white },
+  { id = "alerts",    name = "Alerts",    icon = "\4", bg = colors.yellow,    fg = colors.black },
+  { id = "settings",  name = "Settings",  icon = "**", bg = colors.lightGray, fg = colors.black },
+}
+if PROFILE and PROFILE.apps then
+  -- in the profile's order
+  local byId, kept = {}, {}
+  for _, a in ipairs(apps) do byId[a.id] = a end
+  for _, id in ipairs(PROFILE.apps) do if byId[id] then kept[#kept + 1] = byId[id] end end
+  apps = kept
+end
+for _, a in ipairs(apps) do a.path = ROOT .. "/apps/" .. a.id .. ".lua" end
+
+-- Public API for apps -----------------------------------------------------------
+
+hollow = {
+  version = VERSION,
+  name = NAME,
+  profile = PROFILE,
+  root = ROOT,
+  theme = theme,
+  ui = ui,
+  config = config,
+  apps = apps,
+  sha256 = sha256,
+}
+function hollow.saveConfig() saveConfig() end
+function hollow.setPassword(pw) setPassword(pw) end
+function hollow.checkPassword(pw) return checkPassword(pw) end
+function hollow.hasPassword() return config.hash ~= nil end
+function hollow.confirmNative(t, m) return confirmNative(t, m) end
+
+-- Accounts
+function hollow.user() return current.name or config.user, current.role end
+function hollow.canOpen(id)
+  local rules = ROLES[current.role]
+  if not rules then return true end
+  if current.role == "guest" then return rules[id] == true end
+  return rules[id] ~= false
+end
+function hollow.redraw()
+  -- close apps the new user may not use
+  if hollow.processes then
+    for _, p in ipairs(hollow.processes()) do
+      for _, a in ipairs(apps) do
+        if a.name == p.title and not hollow.canOpen(a.id) then pcall(hollow.kill, p.pid) end
+      end
+    end
+  end
+  os.queueEvent("hollow_redraw")
+end
+function hollow.accounts() return accounts() end
+function hollow.addUser(name, pw, role)
+  local u = { name = name, role = role }
+  if pw and pw ~= "" then u.salt = newSalt(); u.hash = sha256(u.salt .. pw) end
+  config.users[#config.users + 1] = u
+  saveConfig()
+end
+function hollow.removeUser(name)
+  for i, u in ipairs(config.users) do if u.name == name then table.remove(config.users, i); break end end
+  saveConfig()
+end
+function hollow.setUserRole(name, role)
+  for _, u in ipairs(config.users) do if u.name == name then u.role = role end end
+  saveConfig()
+end
+function hollow.setUserPassword(name, pw)
+  for _, u in ipairs(config.users) do
+    if u.name == name then
+      if pw and pw ~= "" then u.salt = newSalt(); u.hash = sha256(u.salt .. pw) else u.salt, u.hash = nil, nil end
+    end
+  end
+  saveConfig()
+end
+function hollow.setAccent(id)
+  theme.setAccent(id)
+  config.accent = theme.accentId
+  saveConfig()
+  os.queueEvent("hollow_redraw")
+end
+
+-- Boot -------------------------------------------------------------------------
+
+local function main()
+  local safe = false
+  if config.splash then safe = splash() end
+
+  local justSetUp = not config.setupDone
+  if justSetUp then firstRunSetup() end
+
+  if safe then
+    if config.requireLogin and config.hash then login() end
+    if current.role ~= "admin" then os.reboot() end -- the shell is for admins
+    theme.reset(term.native()); term.redirect(term.native())
+    term.setBackgroundColor(colors.black)
+    term.setTextColor(colors.white)
+    term.clear()
+    term.setCursorPos(1, 1)
+    print("HollowOS safe shell. Type 'reboot' to return.")
+    return
+  end
+
+  local wm = dofile(ROOT .. "/lib/wm.lua")({
+    theme = theme, ui = ui, apps = apps, hollow = hollow, shell = bootShell, display = native,
+  })
+  hollow.launch = wm.launch
+  hollow.launchFile = wm.launchFile
+  hollow.open = wm.openApp
+  hollow.notify = wm.notify
+  hollow.processes = wm.processes
+  hollow.kill = wm.kill
+  hollow.setTitle = wm.setTitle
+  hollow.services = wm.services
+  hollow.isLocked = wm.isLocked
+  hollow.display = displayName
+  function hollow.lockScreen() wm.lock(lockScreen) end
+
+  local svc = ROOT .. "/services/"
+  local function services(list)
+    if not (PROFILE and PROFILE.services) then return list end
+    local keep, out = {}, {}
+    for _, t in ipairs(PROFILE.services) do keep[t] = true end
+    for _, sv in ipairs(list) do if keep[sv.title] then out[#out + 1] = sv end end
+    -- the edition's own services
+    for _, t in ipairs(PROFILE.extraServices or {}) do out[#out + 1] = { title = t, path = svc .. t:lower() .. ".lua" } end
+    return out
+  end
+  wm.run({
+    services = services({
+      { title = "Stargate link", path = svc .. "sgclink.lua" },
+      { title = "Security", path = svc .. "security.lua" },
+      { title = "Storage", path = svc .. "storage.lua" },
+      { title = "Fusion", path = svc .. "fusion.lua" },
+      { title = "Monitor boards", path = svc .. "monitors.lua" },
+      { title = "Map", path = svc .. "map.lua" },
+      { title = "Colony", path = svc .. "colony.lua" },
+      { title = "Power", path = svc .. "power.lua" },
+      { title = "Discord", path = svc .. "discord.lua" },
+      { title = "Automation", path = svc .. "automation.lua" },
+      { title = "Share", path = svc .. "share.lua" },
+      { title = "Timers", path = svc .. "timers.lua" },
+      { title = "Sounds", path = svc .. "sounds.lua" },
+      { title = "Turtle", path = svc .. "turtleagent.lua" },
+      { title = "Updater", path = svc .. "updater.lua" },
+   }),
+
+    lockFn = (config.requireLogin and config.hash and not justSetUp) and function() login() end or nil,
+    autoLock = function() return config.hash and config.autoLock or nil end,
+  })
+end
+
+local ok, err = pcall(main)
+if not ok then
+  theme.reset(term.native())
+  term.redirect(term.native())
+  term.setBackgroundColor(colors.black)
+  term.setTextColor(colors.red)
+  term.clear()
+  term.setCursorPos(1, 1)
+  print("HollowOS crashed:")
+  print(tostring(err))
+  term.setTextColor(colors.white)
+  if config.hash then
+    -- never hand out a shell past a password: restart instead
+    print("Press any key to restart.")
+    os.pullEventRaw("key")
+    os.reboot()
+  end
+  print("Dropping to the CraftOS shell. Type 'reboot' to try again.")
+end
+]] },
+  { path = "hollow/profile.lua", data = [[
+-- HollowOS Pocket: HollowOS for the Advanced Ender Pocket Computer.
+-- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
+return {
+  name = "HollowOS Pocket",
+  version = "1.0.0",
+  repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
+  startApp = "base",
+  apps = { "base", "alerts", "turtles", "map", "chat", "todo", "notes", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "settings" },
+  services = { "Share", "Timers", "Sounds", "Map", "Updater" },
+  extraServices = { "Startapp" },
+  defaults = {
+    share = { receive = true },   -- show alerts from your base computers once a share code is set
+    splash = false,
+  },
+}
+]] },
+  { path = "hollow/apps/alerts.lua", data = [[
+-- HollowOS Alerts: every notification, newest first, and Discord alerts.
+local ui, theme, cfg = hollow.ui, hollow.theme, hollow.config
+local notices = hollow.notices or { list = {}, unread = 0 }
+local scroll = 0
+local btns = {}
+
+local function markRead()
+  if notices.unread > 0 then
+    notices.unread = 0
+    os.queueEvent("hollow_redraw")
+  end
+end
+
+local function draw()
+  local w, h = term.getSize()
+  ui.clear(theme.bg)
+  ui.header("Alerts", #notices.list .. " recent")
+  local list = notices.list
+  local rows = h - 3
+  scroll = math.max(0, math.min(scroll, math.max(0, #list - rows)))
+  for i = 1, rows do
+    local n = list[i + scroll]
+    if not n then break end
+    local y = 1 + i
+    local stamp = n.time
+    ui.text(2, y, stamp, theme.dim, theme.bg)
+    ui.text(3 + #stamp, y, ui.trunc(n.text, w - #stamp - 3), n.important and colors.yellow or theme.text, theme.bg)
+  end
+  if #list == 0 then ui.text(2, 3, "Nothing yet. Alerts from every app show up here.", theme.dim, theme.bg) end
+
+  -- Discord (only where the Discord service runs; HollowOS Pocket leaves it to the base)
+  local dc = cfg.discord or {}
+  local dis = hollow.discord
+  local items = {}
+  if dis then
+    ui.fill(1, h - 1, w, 1, theme.panel)
+    local status
+    if not dc.url then status = "Discord: not set up"
+    elseif dis.lastError then status = "Discord: " .. dis.lastError
+    else status = "Discord: " .. (dc.level == "all" and "everything" or "alerts only") .. (dis.sent > 0 and (", " .. dis.sent .. " sent") or "") end
+    ui.text(2, h - 1, ui.trunc(status, w - 2), dis.lastError and theme.err or theme.moon, theme.panel)
+    items[#items + 1] = { id = "hook", label = dc.url and "Webhook" or "Set up Discord" }
+    if dc.url then
+      items[#items + 1] = { id = "level", label = dc.level == "all" and "Everything" or "Alerts only", bg = theme.bar, fg = theme.text }
+      items[#items + 1] = { id = "test", label = "Test", bg = theme.bar, fg = theme.text }
+    end
+  end
+  ui.fill(1, h, w, 1, theme.panel)
+  local sh = cfg.share or {}
+  items[#items + 1] = { id = "share", label = (sh.send or sh.receive) and "Sharing on" or "Share", bg = dis and theme.bar or theme.accent, fg = (sh.send or sh.receive) and theme.ok or theme.text }
+  items[#items + 1] = { id = "clear", label = "Clear", bg = theme.bar, fg = theme.err }
+  btns = ui.buttonRow(2, h, items, w)
+end
+
+local function act(id)
+  cfg.discord = cfg.discord or {}
+  local dc = cfg.discord
+  if id == "hook" then
+    local url = ui.prompt("Discord webhook",
+      "In Discord: channel settings > Integrations > Webhooks > New Webhook > Copy Webhook URL. Paste it here (Ctrl+V). Empty turns it off.",
+      dc.url or "")
+    if url == nil then return end
+    url = url:gsub("%s", "")
+    if url == "" then dc.url = nil
+    elseif not url:match("^https://[%w%.]*discord%.com/api/webhooks/") and not url:match("^https://[%w%.]*discordapp%.com/api/webhooks/") then
+      ui.alert("Discord webhook", "That doesn't look like a Discord webhook URL. It starts with https://discord.com/api/webhooks/")
+      return
+    else dc.url = url end
+    hollow.saveConfig()
+    if dc.url and hollow.discord then hollow.discord.test() end
+  elseif id == "level" then
+    local i = ui.choose("Send to Discord", { "Alerts only (lockdowns, raids, SCRAMs, low power...)", "Everything in the security log" })
+    if i then dc.level = i == 2 and "all" or "alerts"; hollow.saveConfig() end
+  elseif id == "test" then
+    if hollow.discord then hollow.discord.test() end
+  elseif id == "share" then
+    cfg.share = cfg.share or {}
+    local sh = cfg.share
+    while true do
+      draw()
+      local opts = {
+        "Send this computer's alerts: " .. (sh.send and "on" or "off"),
+        "Show other computers' alerts: " .. (sh.receive and "on" or "off"),
+        "Share code: " .. ((sh.code and sh.code ~= "") and "set" or "not set"),
+      }
+      local i = ui.choose("Share alerts between HollowOS computers", opts)
+      if not i then break end
+      if i == 3 or not (sh.code and sh.code ~= "") then
+        local code = ui.prompt("Share code",
+          "Any word or number. Use the same code on every HollowOS computer that should share alerts (your base computers and your pocket computer). They need modems: wireless or ender for distance.",
+          sh.code or "")
+        if code and code ~= "" then sh.code = code end
+      end
+      if i == 1 and sh.code then sh.send = not sh.send end
+      if i == 2 and sh.code then sh.receive = not sh.receive end
+      hollow.saveConfig()
+    end
+    if (cfg.share.send or cfg.share.receive) and hollow.share and not hollow.share.hasModem() then
+      ui.alert("Share alerts", "This computer has no modem yet. Add a wireless or ender modem so it can reach the others.")
+    end
+  elseif id == "clear" then
+    for i = #notices.list, 1, -1 do notices.list[i] = nil end
+    notices.unread = 0
+    os.queueEvent("hollow_redraw")
+  end
+end
+
+markRead()
+draw()
+while true do
+  local e, a, x, y = os.pullEvent()
+  if e == "hollow_notices" then markRead(); draw()
+  elseif e == "hollow_discord_status" or e == "term_resize" then draw()
+  elseif e == "mouse_click" then
+    local id = ui.hitAny(btns, x, y)
+    if id then act(id) end
+    draw()
+  elseif e == "mouse_scroll" then scroll = math.max(0, scroll + a); draw()
+  end
+end
+]] },
+  { path = "hollow/apps/base.lua", data = [=[
+-- HollowOS Base: your base's boards and apps on this computer, over an ender (or wireless) modem.
+-- Made for the Advanced Ender Pocket Computer: pick a board (overview, gate, security...) or any
+-- app on a base computer and use it here by tapping, wherever you are.
+-- The base computer needs a display code (its Monitors app > Set display code).
+local ui, theme, cfg = hollow.ui, hollow.theme, hollow.config
+cfg.remote = cfg.remote or {}
+local rc = cfg.remote
+local PROTOCOL = "hollow_display"
+local SCREEN = "pocket"
+local HELLO_EVERY = 8
+
+local W, H = term.getSize()
+local server, serverLabel = rc.base, nil
+local boards, apps = {}, {}
+local lastFrame = nil
+local status = "Looking for your base..."
+local found = {} -- id -> label (answers to "find")
+local view = window.create(term.current(), 1, 2, W, H - 1, true)
+
+local function openModems()
+  for _, n in ipairs(peripheral.getNames()) do
+    if peripheral.getType(n) == "modem" and not rednet.isOpen(n) then pcall(rednet.open, n) end
+  end
+  return rednet.isOpen()
+end
+
+local function boardName(id)
+  if not id then return "Overview" end
+  local app = id:match("^app:(.+)$")
+  if app then for _, a in ipairs(apps) do if a.id == app then return a.name end end return app end
+  for _, b in ipairs(boards) do if b.id == id then return b.label end end
+  return id
+end
+
+local function bar()
+  ui.fill(1, 1, W, 1, theme.bar)
+  local left = server and (serverLabel or ("#" .. server)) or "Base"
+  ui.text(2, 1, ui.trunc(left, math.floor(W / 2) - 2), theme.moon, theme.bar)
+  local right = " " .. ui.trunc(boardName(rc.board), math.floor(W / 2)) .. " \31 "
+  ui.text(W - #right + 1, 1, right, theme.onAccent, theme.accent)
+  return { x = W - #right + 1, y = 1, w = #right, h = 1 }, { x = 1, y = 1, w = W - #right, h = 1 }
+end
+
+local pickBtn, baseBtn = nil, nil
+local function drawStatus(lines)
+  view.setBackgroundColor(theme.bg)
+  view.clear()
+  local prev = term.redirect(view)
+  local y = 2
+  for _, l in ipairs(lines) do
+    for _, w in ipairs(ui.wrap(l, W - 2)) do
+      if y <= H - 2 then ui.text(2, y, w, theme.dim, theme.bg) end
+      y = y + 1
+    end
+    y = y + 1
+  end
+  term.redirect(prev)
+end
+
+local function hello()
+  if not server then return end
+  rednet.send(server, { type = "hello", code = rc.code, label = os.getComputerLabel(),
+    screens = { { name = SCREEN, colour = term.isColour(), want = rc.board or "overview",
+      sizes = { ["1"] = { W, H - 1 }, ["0.5"] = { W, H - 1 } } } } }, PROTOCOL)
+end
+
+local function find()
+  found = {}
+  rednet.broadcast({ type = "find", code = rc.code }, PROTOCOL)
+end
+
+local function askCode()
+  local c = ui.prompt("Display code", "The display code set on your base computer (Monitors > Set display code):", rc.code or "", "*")
+  if c and c ~= "" then rc.code = c; hollow.saveConfig() end
+end
+
+local function pickBase()
+  local ids, opts = {}, {}
+  for id, label in pairs(found) do ids[#ids + 1] = id end
+  table.sort(ids)
+  for i, id in ipairs(ids) do opts[i] = found[id] .. "  (#" .. id .. ")" end
+  if #ids == 0 then return end
+  local i = #ids == 1 and 1 or ui.choose("Which base computer?", opts)
+  if i then
+    server, serverLabel = ids[i], found[ids[i]]
+    rc.base = server; hollow.saveConfig()
+    lastFrame = nil
+    hello()
+  end
+end
+
+local function pickBoard()
+  if #boards == 0 then return end
+  local opts, vals = {}, {}
+  for _, b in ipairs(boards) do opts[#opts + 1] = b.label; vals[#vals + 1] = b.id end
+  for _, a in ipairs(apps) do opts[#opts + 1] = "App: " .. a.name; vals[#vals + 1] = "app:" .. a.id end
+  opts[#opts + 1] = "Another base computer..."; vals[#vals + 1] = false
+  local i = ui.choose("Show on this pocket", opts)
+  if not i then return end
+  if vals[i] == false then
+    server = nil; rc.base = nil; hollow.saveConfig(); find(); return
+  end
+  rc.board = vals[i]; hollow.saveConfig()
+  hello()
+end
+
+-- start
+if not openModems() then
+  ui.clear(theme.bg); ui.header("Base")
+  for i, l in ipairs(ui.wrap("This needs a modem: an Advanced Ender Pocket Computer (a pocket computer crafted with an ender modem), or a wireless one for short range.", W - 3)) do
+    ui.text(2, 2 + i, l, theme.dim, theme.bg)
+  end
+  os.pullEvent("key")
+  return
+end
+if not rc.code then askCode() end
+if not rc.code then return end
+pickBtn, baseBtn = bar()
+drawStatus({ status })
+if server then hello() else find() end
+local helloTimer = os.startTimer(HELLO_EVERY)
+local findTimer = not server and os.startTimer(2) or nil
+
+while true do
+  local e, a, b, c, d = os.pullEvent()
+  if e == "rednet_message" and c == PROTOCOL and type(b) == "table" then
+    local from, msg = a, b
+    if msg.type == "here" then
+      found[from] = msg.label or ("#" .. from)
+    elseif msg.type == "denied" then
+      drawStatus({ "Your base said no: " .. tostring(msg.reason) .. ".", "Tap the top bar to enter the display code again." })
+      server = nil
+    elseif msg.type == "welcome" and from == server then
+      serverLabel = msg.label or serverLabel
+      boards, apps = msg.boards or boards, msg.apps or apps
+      if msg.palette then for col, hex in pairs(msg.palette) do pcall(term.setPaletteColour, tonumber(col) or col, hex) end end
+      pickBtn, baseBtn = bar()
+      if not lastFrame then drawStatus({ "Connected to " .. tostring(serverLabel) .. ".", "Waiting for the first picture..." }) end
+    elseif msg.type == "frame" and from == server and msg.mon == SCREEN then
+      lastFrame = os.clock()
+      if msg.clear then view.setBackgroundColor(theme.bg); view.clear() end
+      for y, row in pairs(msg.rows or {}) do
+        y = tonumber(y)
+        if y and y <= H - 1 and type(row) == "table" and row[1] then
+          view.setCursorPos(1, y)
+          pcall(view.blit, row[1], row[2], row[3])
+        end
+      end
+    end
+  elseif e == "timer" and a == findTimer then
+    findTimer = nil
+    if not server then
+      if next(found) then pickBase(); pickBtn, baseBtn = bar()
+      else
+        drawStatus({ "No base answered.", "On your base computer: Monitors > Set display code, and give it a wireless or ender modem. Then use the same code here (tap the top bar).", "Looking again..." })
+        find(); findTimer = os.startTimer(4)
+      end
+    end
+  elseif e == "timer" and a == helloTimer then
+    openModems()
+    if server then
+      hello()
+      if lastFrame and os.clock() - lastFrame > HELLO_EVERY * 3 then
+        drawStatus({ "Lost the base. Out of range, or its chunk isn't loaded?", "Still trying..." })
+        lastFrame = nil
+      end
+    end
+    helloTimer = os.startTimer(HELLO_EVERY)
+  elseif e == "mouse_click" then
+    if c == 1 then
+      if ui.hit(pickBtn, b, c) and server then pickBoard()
+      else
+        local i = ui.choose("Base", { "Change the display code", "Pick another base computer" })
+        if i == 1 then askCode(); server = nil; find(); findTimer = os.startTimer(2)
+        elseif i == 2 then server = nil; rc.base = nil; hollow.saveConfig(); find(); findTimer = os.startTimer(2) end
+      end
+      pickBtn, baseBtn = bar()
+      if server then lastFrame = nil; hello() end
+    elseif server then
+      -- a tap on the picture goes to the base
+      rednet.send(server, { type = "touch", code = rc.code, mon = SCREEN, x = b, y = c - 1 }, PROTOCOL)
+    end
+  elseif e == "term_resize" then
+    W, H = term.getSize()
+    view.reposition(1, 2, W, H - 1)
+    pickBtn, baseBtn = bar()
+    hello()
+  end
+end
+]=] },
+  { path = "hollow/apps/calculator.lua", data = [[
+-- HollowOS Calculator: buttons or the keyboard. + - * / ^, brackets, % (of a hundred), decimals.
+local ui, theme = hollow.ui, hollow.theme
+local expr, result, err = "", nil, nil
+local keysGrid = {
+  { "C", "(", ")", "/" },
+  { "7", "8", "9", "*" },
+  { "4", "5", "6", "-" },
+  { "1", "2", "3", "+" },
+  { "0", ".", "^", "%" },
+  { "<", "ans", "=", "=" },
+}
+local hits = {}
+local ans = 0
+
+-- A small parser, so nothing typed here runs as Lua.
+local function evaluate(s)
+  local pos = 1
+  local function peek() return s:sub(pos, pos) end
+  local function skip() while peek():match("%s") do pos = pos + 1 end end
+  local expr_
+  local function number()
+    skip()
+    if s:sub(pos, pos + 2) == "ans" then pos = pos + 3; return ans end
+    local n = s:match("^%d*%.?%d+", pos) or s:match("^%d+%.?", pos)
+    if not n then error("Expected a number", 0) end
+    pos = pos + #n
+    return tonumber(n)
+  end
+  local function atom()
+    skip()
+    local c = peek()
+    if c == "(" then
+      pos = pos + 1
+      local v = expr_()
+      skip()
+      if peek() ~= ")" then error("Missing )", 0) end
+      pos = pos + 1
+      return v
+    elseif c == "-" then pos = pos + 1; return -atom()
+    elseif c == "+" then pos = pos + 1; return atom()
+    end
+    return number()
+  end
+  local function postfix()
+    local v = atom()
+    skip()
+    while peek() == "%" do pos = pos + 1; v = v / 100; skip() end
+    return v
+  end
+  local function power()
+    local v = postfix()
+    skip()
+    if peek() == "^" then pos = pos + 1; return v ^ power() end
+    return v
+  end
+  local function term_()
+    local v = power()
+    while true do
+      skip()
+      local c = peek()
+      if c == "*" then pos = pos + 1; v = v * power()
+      elseif c == "/" then
+        pos = pos + 1
+        local d = power()
+        if d == 0 then error("Can't divide by zero", 0) end
+        v = v / d
+      elseif c == "(" then v = v * power() -- 2(3) = 6
+      else return v end
+    end
+  end
+  expr_ = function()
+    local v = term_()
+    while true do
+      skip()
+      local c = peek()
+      if c == "+" then pos = pos + 1; v = v + term_()
+      elseif c == "-" then pos = pos + 1; v = v - term_()
+      else return v end
+    end
+  end
+  local v = expr_()
+  skip()
+  if pos <= #s then error("Unexpected " .. s:sub(pos, pos), 0) end
+  return v
+end
+
+local function fmt(v)
+  if v ~= v or v == math.huge or v == -math.huge then return "not a number" end
+  if v == math.floor(v) and math.abs(v) < 1e15 then return string.format("%d", v) end
+  local s = string.format("%.10g", v)
+  return s
+end
+
+local function calc()
+  if expr == "" then return end
+  local ok, v = pcall(evaluate, expr)
+  if ok then result, err, ans = v, nil, v else result, err = nil, v end
+end
+
+local function press(k)
+  if k == "C" then expr, result, err = "", nil, nil
+  elseif k == "<" then expr = expr:sub(1, -2); err = nil
+  elseif k == "=" then calc()
+  elseif k == "ans" then expr = expr .. "ans"
+  else
+    -- typing after a result starts a new sum, unless it's an operator (then it carries on from the answer)
+    if result and not err and expr ~= "" and k:match("^[%d%.%(]$") then expr = "" end
+    if result and not err and k:match("^[%+%-%*/%^%%]$") then expr = "ans" end
+    result = nil
+    expr = expr .. k
+  end
+end
+
+local function draw()
+  local w, h = term.getSize()
+  ui.clear(theme.bg)
+  ui.header("Calculator")
+  -- display
+  ui.fill(2, 3, w - 2, 3, theme.panel)
+  local shown = expr ~= "" and expr or "0"
+  ui.text(w - 1 - math.min(#shown, w - 4), 3, ui.trunc(shown:sub(-(w - 4)), w - 4), theme.dim, theme.panel)
+  local big = err or (result and ("= " .. fmt(result))) or ""
+  ui.text(w - 1 - math.min(#big, w - 4), 4, ui.trunc(big, w - 4), err and theme.err or theme.text, theme.panel)
+  -- keypad
+  hits = {}
+  local top = 7
+  local rowsAvail = h - top + 1
+  local kh = rowsAvail >= 12 and 2 or 1
+  local gap = rowsAvail >= 12 and 0 or 0
+  local kw = math.max(3, math.floor((math.min(w, 40) - 3) / 4))
+  local x0 = math.floor((w - (kw * 4 + 3)) / 2) + 1
+  for r, row in ipairs(keysGrid) do
+    local y = top + (r - 1) * (kh + gap)
+    if y + kh - 1 > h then break end
+    local c = 1
+    while c <= 4 do
+      local k = row[c]
+      local span = 1
+      while row[c + span] == k do span = span + 1 end
+      local x = x0 + (c - 1) * (kw + 1)
+      local bw = kw * span + (span - 1)
+      local bg, fg = theme.panel, theme.text
+      if k == "=" then bg, fg = theme.accent, theme.onAccent
+      elseif k == "C" then bg, fg = theme.err, colors.white
+      elseif k:match("^[%+%-%*/%^%%%(%)]$") then bg, fg = theme.bar, theme.moon end
+      ui.fill(x, y, bw, kh, bg)
+      local label = k == "<" and "\27" or k
+      ui.text(x + math.floor((bw - #label) / 2), y + math.floor((kh - 1) / 2), label, fg, bg)
+      hits[#hits + 1] = { key = k, x = x, y = y, w = bw, h = kh }
+      c = c + span
+    end
+  end
+end
+
+draw()
+while true do
+  local e, a, x, y = os.pullEvent()
+  if e == "mouse_click" then
+    for _, b in ipairs(hits) do if ui.hit(b, x, y) then press(b.key) end end
+    draw()
+  elseif e == "char" then
+    if a:match("^[%d%.%+%-%*/%^%%%(%)]$") then press(a); draw()
+    elseif a == "=" then press("="); draw()
+    elseif a:lower() == "c" then press("C"); draw() end
+  elseif e == "key" then
+    if a == keys.enter or a == keys.numPadEnter then press("="); draw()
+    elseif a == keys.backspace then press("<"); draw()
+    elseif a == keys.delete then press("C"); draw() end
+  elseif e == "term_resize" then draw()
+  end
+end
+]] },
+  { path = "hollow/apps/chat.lua", data = [[
+-- HollowOS Chat: talk to other computers over rednet (any modem works).
+local ui, theme = hollow.ui, hollow.theme
+local PROTOCOL = "hollow_chat"
+local me = hollow.config.user or ("#" .. os.getComputerID())
+
+local log = {}
+local buf = ""
+local modemName
+
+local function openModem()
+  for _, n in ipairs(peripheral.getNames()) do
+    if peripheral.getType(n) == "modem" then
+      if not rednet.isOpen(n) then rednet.open(n) end
+      return n
+    end
+  end
+end
+
+local function add(who, text, col)
+  log[#log + 1] = { who = who, text = text, col = col }
+  if #log > 200 then table.remove(log, 1) end
+end
+
+local function draw()
+  local w, h = term.getSize()
+  ui.clear(theme.bg)
+  ui.header("Chat", modemName and ("via " .. modemName) or "no modem")
+  -- wrap messages bottom-up into the space between header and input
+  local lines = {}
+  for _, m in ipairs(log) do
+    local prefix = m.who and (m.who .. ": ") or ""
+    local wrapped = ui.wrap(prefix .. m.text, w - 2)
+    for i, l in ipairs(wrapped) do
+      lines[#lines + 1] = { text = l, who = (i == 1) and m.who or nil, col = m.col }
+    end
+  end
+  local area = h - 3
+  local start = math.max(1, #lines - area + 1)
+  for i = start, #lines do
+    local y = 2 + (i - start) + 1
+    local l = lines[i]
+    if l.who then
+      ui.text(2, y, l.who .. ":", l.col or theme.accent, theme.bg)
+      ui.text(2 + #l.who + 1, y, l.text:sub(#l.who + 2), theme.text, theme.bg)
+    else
+      ui.text(2, y, l.text, l.col or theme.text, theme.bg)
+    end
+  end
+  -- input line
+  ui.fill(1, h, w, 1, theme.panel)
+  local shown = buf
+  if #shown > w - 4 then shown = shown:sub(#shown - (w - 5)) end
+  ui.text(2, h, "\26 " .. shown, theme.text, theme.panel)
+  term.setCursorPos(4 + #shown, h)
+  term.setTextColor(theme.text)
+  term.setCursorBlink(true)
+end
+
+modemName = openModem()
+if modemName then
+  add(nil, "Connected. Say hi! Everyone in range on '" .. PROTOCOL .. "' sees this.", theme.dim)
+  rednet.broadcast({ type = "join", user = me }, PROTOCOL)
+else
+  add(nil, "No modem found. Attach a wireless or ender modem.", theme.warn)
+end
+draw()
+
+while true do
+  local e, a, b, c = os.pullEvent()
+  if e == "char" or e == "paste" then
+    buf = buf .. a; draw()
+  elseif e == "key" then
+    if a == keys.backspace then buf = buf:sub(1, -2); draw()
+    elseif (a == keys.enter or a == keys.numPadEnter) and buf ~= "" then
+      if modemName then
+        rednet.broadcast({ type = "msg", user = me, text = buf }, PROTOCOL)
+        add(me, buf, theme.moon)
+      else
+        add(nil, "Not sent: no modem.", theme.err)
+      end
+      buf = ""
+      draw()
+    end
+  elseif e == "rednet_message" and c == PROTOCOL and type(b) == "table" then
+    local who = tostring(b.user or ("#" .. a))
+    if b.type == "join" then add(nil, who .. " joined", theme.dim)
+    elseif b.type == "msg" and b.text then
+      add(who, tostring(b.text), theme.accent)
+      hollow.notify(who .. ": " .. tostring(b.text))
+    end
+    draw()
+  elseif e == "peripheral" or e == "peripheral_detach" then
+    local before = modemName
+    modemName = openModem()
+    if modemName ~= before then
+      add(nil, modemName and ("Modem connected: " .. modemName) or "Modem disconnected.", theme.dim)
+    end
+    draw()
+  elseif e == "term_resize" then draw()
+  end
+end
+]] },
+  { path = "hollow/apps/editor.lua", data = [[
+-- HollowOS Editor: pick a file, then edit it with the built-in editor.
+local ui, theme = hollow.ui, hollow.theme
+local target = ...
+
+if not target then
+  ui.clear(theme.bg)
+  ui.header("Editor")
+  ui.text(2, 3, "Ctrl opens the editor menu (Save / Exit).", theme.dim, theme.bg)
+  target = ui.prompt("Open file", "Path to a new or existing file:", "/")
+end
+if not target or target == "" or target == "/" then return end
+if fs.isDir(target) then ui.alert("That's a folder", "Pick a file instead."); return end
+
+hollow.setTitle(fs.getName(target))
+shell.run("/rom/programs/edit.lua", target)
+]] },
+  { path = "hollow/apps/files.lua", data = [[
+-- HollowOS Files
+local ui, theme = hollow.ui, hollow.theme
+local startDir = ...
+
+local dir = (startDir and fs.isDir(startDir)) and fs.combine(startDir, "") or ""
+local entries, sel, scroll = {}, nil, 0
+local topBtns, botBtns = {}, {}
+local listY
+
+local function path(name) return fs.combine(dir, name) end
+
+local function refresh()
+  local names = fs.list(dir)
+  local dirs, files = {}, {}
+  for _, n in ipairs(names) do
+    if fs.isDir(path(n)) then dirs[#dirs + 1] = n else files[#files + 1] = n end
+  end
+  table.sort(dirs); table.sort(files)
+  entries = {}
+  for _, n in ipairs(dirs) do entries[#entries + 1] = { name = n, dir = true } end
+  for _, n in ipairs(files) do entries[#entries + 1] = { name = n, size = fs.getSize(path(n)) } end
+  sel, scroll = nil, 0
+end
+
+local function draw()
+  local w, h = term.getSize()
+  ui.clear(theme.bg)
+  ui.header("Files", "/" .. dir)
+  topBtns = ui.buttonRow(2, 2, {
+    { id = "up", label = "\24 Up", bg = theme.bar, fg = theme.text },
+    { id = "newfile", label = "+ File", bg = theme.bar, fg = theme.text },
+    { id = "newdir", label = "+ Folder", bg = theme.bar, fg = theme.text },
+    { id = "home", label = "/", bg = theme.bar, fg = theme.text },
+  }, w - 1)
+  listY = 4
+  local rows = h - listY
+  for i = 1, rows - 1 do
+    local idx = i + scroll
+    local en = entries[idx]
+    local y = listY + i - 1
+    if en then
+      local isSel = (idx == sel)
+      local bg = isSel and theme.accent or theme.bg
+      local fg = isSel and theme.onAccent or theme.text
+      ui.fill(1, y, w, 1, bg)
+      local full = path(en.name)
+      local icon, iconCol
+      if en.dir then icon, iconCol = "\16", isSel and fg or theme.moon
+      elseif en.name:match("%.lua$") then icon, iconCol = "\7", isSel and fg or colors.lime
+      else icon, iconCol = "\7", isSel and fg or theme.dim end
+      ui.text(2, y, icon, iconCol, bg)
+      local nameFg = fg
+      if not isSel and fs.isReadOnly(full) then nameFg = theme.dim end
+      local sizeTxt = en.dir and "" or ui.formatBytes(en.size)
+      ui.text(4, y, ui.trunc(en.name, w - 6 - #sizeTxt), nameFg, bg)
+      ui.text(w - #sizeTxt, y, sizeTxt, isSel and fg or theme.dim, bg)
+    end
+  end
+  if #entries == 0 then ui.text(4, listY, "(empty folder)", theme.dim, theme.bg) end
+
+  -- bottom action bar
+  ui.fill(1, h, w, 1, theme.panel)
+  local en = sel and entries[sel]
+  if en then
+    local ro = fs.isReadOnly(path(en.name))
+    local items = {}
+    if en.dir then items[#items + 1] = { id = "open", label = "Open" }
+    else
+      items[#items + 1] = { id = "edit", label = ro and "View" or "Edit" }
+      items[#items + 1] = { id = "run", label = "Run", bg = theme.bg, fg = colors.lime }
+    end
+    if not ro then
+      items[#items + 1] = { id = "rename", label = "Rename", bg = theme.bg, fg = theme.text }
+      items[#items + 1] = { id = "delete", label = "Delete", bg = theme.bg, fg = theme.err }
+    end
+    botBtns = ui.buttonRow(2, h, items, w)
+  else
+    botBtns = {}
+    local free = ui.formatBytes(fs.getFreeSpace("/" .. dir)) .. " free"
+    ui.text(2, h, #entries .. " items", theme.dim, theme.panel)
+    ui.text(w - #free, h, free, theme.dim, theme.panel)
+  end
+end
+
+local function editFile(full)
+  hollow.launch(fs.getName(full), function()
+    shell.run("/rom/programs/edit.lua", "/" .. full)
+  end)
+end
+
+local function runFile(full)
+  hollow.launch(fs.getName(full), function()
+    term.setBackgroundColor(colors.black)
+    term.setTextColor(colors.white)
+    term.clear()
+    term.setCursorPos(1, 1)
+    shell.run("/" .. full)
+    term.setTextColor(theme.dim)
+    print()
+    write("Finished. Press any key to close.")
+    os.pullEvent("key")
+  end)
+end
+
+local function validName(n) return n and n ~= "" and not n:find("[/\\:%*%?\"<>|]") end
+
+local function act(id)
+  local en = sel and entries[sel]
+  if id == "up" then
+    if dir ~= "" then dir = fs.getDir(dir); refresh() end
+  elseif id == "home" then dir = ""; refresh()
+  elseif id == "newfile" or id == "newdir" then
+    if fs.isReadOnly("/" .. dir) then ui.alert("Read only", "You can't create files here."); return end
+    local name = ui.prompt(id == "newfile" and "New file" or "New folder", "Name:")
+    if validName(name) then
+      local full = path(name)
+      if fs.exists(full) then ui.alert("Already exists", name .. " already exists.")
+      elseif id == "newdir" then fs.makeDir(full)
+      else
+        local f = fs.open(full, "w"); f.close()
+        refresh(); draw()
+        editFile(full)
+      end
+      refresh()
+    end
+  elseif not en then return
+  elseif id == "open" then dir = path(en.name); refresh()
+  elseif id == "edit" then editFile(path(en.name))
+  elseif id == "run" then runFile(path(en.name))
+  elseif id == "rename" then
+    local name = ui.prompt("Rename", "New name for " .. en.name .. ":", en.name)
+    if validName(name) and name ~= en.name then
+      if fs.exists(path(name)) then ui.alert("Already exists", name .. " already exists.")
+      else fs.move(path(en.name), path(name)); refresh() end
+    end
+  elseif id == "delete" then
+    local what = en.dir and "folder and everything in it" or "file"
+    if ui.confirm("Delete", "Delete " .. en.name .. "? This " .. what .. " can't be recovered.", "Delete", true) then
+      fs.delete(path(en.name)); refresh()
+      hollow.notify("Deleted " .. en.name)
+    end
+  end
+end
+
+refresh()
+draw()
+while true do
+  local e, a, x, y = os.pullEvent()
+  local w, h = term.getSize()
+  if e == "mouse_click" then
+    local id = ui.hitAny(topBtns, x, y) or ui.hitAny(botBtns, x, y)
+    if id then act(id)
+    elseif y >= listY and y < h then
+      local idx = y - listY + 1 + scroll
+      if entries[idx] then
+        if sel == idx then act(entries[idx].dir and "open" or "edit")
+        else sel = idx end
+      else sel = nil end
+    end
+    draw()
+  elseif e == "mouse_scroll" then
+    local maxScroll = math.max(0, #entries - (h - listY - 1))
+    scroll = math.max(0, math.min(maxScroll, scroll + a))
+    draw()
+  elseif e == "key" then
+    if a == keys.down then sel = math.min(#entries, (sel or 0) + 1)
+    elseif a == keys.up then sel = math.max(1, (sel or 2) - 1)
+    elseif a == keys.enter and sel then act(entries[sel].dir and "open" or "edit")
+    elseif a == keys.backspace then act("up")
+    elseif a == keys.delete and sel then act("delete") end
+    if sel then
+      local rows = h - listY - 1
+      if sel <= scroll then scroll = sel - 1 elseif sel > scroll + rows then scroll = sel - rows end
+    end
+    draw()
+  elseif e == "term_resize" then draw()
+  end
+end
+]] },
+  { path = "hollow/apps/map.lua", data = [[
+-- HollowOS Map: a live top-down map of players, waypoints and HollowOS computers.
+local ui, theme, cfg = hollow.ui, hollow.theme, hollow.config
+local render = dofile(hollow.root .. "/lib/maprender.lua")
+local map = hollow.map
+
+local view = { cx = 0, cz = 0, scale = 8, labels = true, selected = nil }
+local btns, drawn, listHits = {}, {}, {}
+local area = {}
+local picked = nil   -- world x, z of the last empty spot clicked
+local drag = nil
+local followMe = true
+
+if not map then
+  ui.clear(theme.bg)
+  ui.header("Map")
+  ui.text(2, 3, "The map service isn't running.", theme.err, theme.bg)
+  os.pullEvent("key")
+  return
+end
+
+local function mc() return cfg.map end
+
+local function centreOnMe()
+  if map.me then view.cx, view.cz = map.me.x, map.me.z end
+end
+
+local function sorted()
+  local list = {}
+  for _, m in ipairs(map.markers()) do
+    if m.kind ~= "me" then
+      local d = map.bearing(m.x, m.z)
+      m.dist = d or math.huge
+      if m.dim and m.dim ~= mc().dim then m.dist = math.huge end
+      list[#list + 1] = m
+    end
+  end
+  table.sort(list, function(a, b) if a.dist ~= b.dist then return a.dist < b.dist end return a.name < b.name end)
+  return list
+end
+
+local function draw()
+  local w, h = term.getSize()
+  ui.clear(theme.bg)
+  btns, listHits = {}, {}
+  -- toolbar
+  ui.fill(1, 1, w, 1, theme.panel)
+  local r = ui.buttonRow(1, 1, {
+    { id = "out", label = "-", bg = theme.bar, fg = theme.text },
+    { id = "in", label = "+", bg = theme.bar, fg = theme.text },
+    { id = "fit", label = "All", bg = theme.bar, fg = theme.text },
+    { id = "me", label = "Me", bg = followMe and theme.accent or theme.bar, fg = followMe and theme.onAccent or theme.text },
+    { id = "labels", label = "Aa", bg = view.labels and theme.accent or theme.bar, fg = view.labels and theme.onAccent or theme.text },
+  }, w)
+  for k, v in pairs(r) do btns[k] = v end
+  local pos = "X " .. math.floor(view.cx) .. "  Z " .. math.floor(view.cz)
+  if #pos + 28 <= w then ui.text(w - #pos, 1, pos, theme.dim, theme.panel) end
+
+  -- layout: map, and a list beside it when there's room
+  local listW = (w >= 45) and 19 or 0
+  area = { x = 1, y = 2, w = w - listW, h = h - 2 }
+  view.dim = mc().dim
+  drawn = render.draw(ui, theme, area.x, area.y, area.w, area.h, view, map.markers())
+  if not map.me then
+    local msg = "Position unknown: press Set pos"
+    ui.text(area.x + 1, area.y + area.h - 2, ui.trunc(msg, area.w - 2), theme.warn, theme.bg)
+  end
+
+  if listW > 0 then
+    local lx = w - listW + 1
+    ui.fill(lx, 2, listW, h - 2, theme.panel)
+    local y = 2
+    local list = sorted()
+    if #list == 0 then
+      for i, l in ipairs(ui.wrap("No players or waypoints yet. Add a Player Detector, or press + Waypoint.", listW - 2)) do
+        ui.text(lx + 1, 2 + i, l, theme.dim, theme.panel)
+      end
+    end
+    for _, m in ipairs(list) do
+      if y > h - 1 then break end
+      local g, col = render.glyph(m)
+      local sel = view.selected == m.name
+      local bg = sel and theme.accent or theme.panel
+      ui.fill(lx, y, listW, 1, bg)
+      ui.text(lx + 1, y, g, sel and theme.onAccent or col, bg)
+      local where
+      if m.dim and m.dim ~= mc().dim then where = map.dimName(m.dim)
+      else
+        local d, dir = map.bearing(m.x, m.z)
+        where = d and (d .. "m " .. dir) or ""
+      end
+      where = ui.trunc(where, 9)
+      ui.text(lx + 3, y, ui.trunc(m.name, listW - 5 - #where), sel and theme.onAccent or theme.text, bg)
+      ui.text(lx + listW - #where - 1, y, where, sel and theme.onAccent or theme.dim, bg)
+      listHits[#listHits + 1] = { x = lx, y = y, w = listW, h = 1, marker = m }
+      y = y + 1
+    end
+  end
+
+  -- bottom bar: what's selected, and actions
+  ui.fill(1, h, w, 1, theme.panel)
+  local items = {
+    { id = "addwp", label = "+ Waypoint" },
+    { id = "setpos", label = "Set pos", bg = theme.bar, fg = theme.text },
+  }
+  local selWp
+  for i, wp in ipairs(mc().waypoints) do if wp.name == view.selected then selWp = i end end
+  if selWp then items[#items + 1] = { id = "delwp", label = "Remove", bg = theme.bar, fg = theme.err } end
+  local rb = ui.buttonRow(1, h, items, w)
+  for k, v in pairs(rb) do btns[k] = v end
+  local info
+  for _, m in ipairs(map.markers()) do
+    if m.name == view.selected then
+      info = m.name .. "  " .. m.x .. ", " .. (m.y or "?") .. ", " .. m.z
+      if m.health then info = info .. "  \3" .. math.floor(m.health) end
+    end
+  end
+  if not info and map.me then info = "You: " .. map.me.x .. ", " .. map.me.y .. ", " .. map.me.z end
+  local used = 0
+  for _, b in pairs(rb) do used = math.max(used, b.x + b.w) end
+  if info and used + 2 + 6 <= w then ui.text(used + 1, h, ui.trunc(info, w - used - 1), theme.moon, theme.panel) end
+end
+
+local function zoom(dir)
+  local idx = 1
+  for i, s in ipairs(render.SCALES) do if s == view.scale then idx = i end end
+  idx = math.max(1, math.min(#render.SCALES, idx + dir))
+  view.scale = render.SCALES[idx]
+end
+
+local function readCoords(title, msg, default)
+  local v = ui.prompt(title, msg, default)
+  if not v then return end
+  local nums = {}
+  for n in v:gmatch("%-?%d+") do nums[#nums + 1] = tonumber(n) end
+  if #nums == 2 then return nums[1], 64, nums[2] end
+  if #nums >= 3 then return nums[1], nums[2], nums[3] end
+  ui.alert(title, "Type the coordinates as X Y Z (or X Z), for example: 120 64 -340")
+end
+
+local COLOURS = { { "Yellow", colors.yellow }, { "Moon", colors.lightBlue }, { "Purple", colors.purple },
+  { "Green", colors.lime }, { "Orange", colors.orange }, { "Red", colors.red } }
+
+local function act(id)
+  if id == "out" then zoom(1)
+  elseif id == "in" then zoom(-1)
+  elseif id == "fit" then
+    followMe = false
+    view.cx, view.cz, view.scale = render.fit(map.markers(), area.w, area.h, mc().dim)
+  elseif id == "me" then followMe = true; centreOnMe()
+  elseif id == "labels" then view.labels = not view.labels
+  elseif id == "addwp" then
+    local name = ui.prompt("New waypoint", "Name (for example: Stargate, Mine, Outpost):")
+    if not name or name == "" then return end
+    local dx, dy, dz
+    if picked then dx, dy, dz = picked[1], 64, picked[2]
+    elseif map.me then dx, dy, dz = map.me.x, map.me.y, map.me.z
+    else dx, dy, dz = math.floor(view.cx), 64, math.floor(view.cz) end
+    local x, y, z = readCoords("New waypoint", "Coordinates (X Y Z). Tip: click the map first to start from that spot.",
+      dx .. " " .. dy .. " " .. dz)
+    if not x then return end
+    local opts = {}
+    for i, c in ipairs(COLOURS) do opts[i] = c[1] end
+    local ci = ui.choose("Colour", opts) or 1
+    map.addWaypoint({ name = name, x = x, y = y, z = z, dim = mc().dim, colour = COLOURS[ci][2] })
+    view.selected = name
+    hollow.notify("Waypoint added: " .. name)
+  elseif id == "delwp" then
+    for i, wp in ipairs(mc().waypoints) do
+      if wp.name == view.selected then
+        if ui.confirm("Remove waypoint", "Remove " .. wp.name .. "?", "Remove", true) then
+          map.removeWaypoint(i)
+          view.selected = nil
+        end
+        break
+      end
+    end
+  elseif id == "setpos" then
+    local i = ui.choose("This computer's position", { "Type it in (X Y Z, from F3)", "Use GPS", "Dimension: " .. map.dimName(mc().dim) })
+    if i == 1 then
+      local d = map.me and (map.me.x .. " " .. map.me.y .. " " .. map.me.z) or ""
+      local x, y, z = readCoords("Position", "This computer's coordinates (press F3 in-game to see yours):", d)
+      if x then map.setHome(x, y, z); followMe = true; centreOnMe() end
+    elseif i == 2 then
+      map.clearHome()
+      hollow.notify("Asking GPS for this computer's position...")
+    elseif i == 3 then
+      local dims = { "minecraft:overworld", "minecraft:the_nether", "minecraft:the_end" }
+      local j = ui.choose("Which dimension is this computer in?", { "Overworld", "Nether", "End", "Other (type it)" })
+      if j and j <= 3 then mc().dim = dims[j]
+      elseif j == 4 then
+        local d = ui.prompt("Dimension", "Its id, like eclipsegate:moonlit_hollow", mc().dim)
+        if d and d ~= "" then mc().dim = d end
+      end
+      hollow.saveConfig()
+    end
+  end
+end
+
+centreOnMe()
+draw()
+while true do
+  local e, a, x, y = os.pullEvent()
+  if e == "hollow_map" then
+    if followMe then centreOnMe() end
+    draw()
+  elseif e == "mouse_click" then
+    drag = nil
+    local id = ui.hitAny(btns, x, y)
+    if id then act(id)
+    else
+      local hit
+      for _, l in ipairs(listHits) do if ui.hit(l, x, y) then hit = l.marker end end
+      for _, d in ipairs(drawn) do if d.x == x and d.y == y then hit = d.marker end end
+      if hit then
+        view.selected = hit.name
+        if listHits[1] and x >= listHits[1].x and (not hit.dim or hit.dim == mc().dim) then
+          followMe = false
+          view.cx, view.cz = hit.x, hit.z
+        end
+      elseif ui.hit(area, x, y) then
+        view.selected = nil
+        picked = { render.toWorld(view, area.x, area.y, area.w, area.h, x, y) }
+        drag = { x = x, y = y, cx = view.cx, cz = view.cz }
+      end
+    end
+    draw()
+    if picked and not view.selected then
+      local w, h = term.getSize()
+      ui.text(2, h, ui.trunc("Spot: " .. picked[1] .. ", " .. picked[2] .. "  (+ Waypoint uses it)", w - 2), theme.moon, theme.panel)
+    end
+  elseif e == "mouse_drag" and drag then
+    followMe = false
+    view.cx = drag.cx - (x - drag.x) * view.scale
+    view.cz = drag.cz - (y - drag.y) * view.scale * 1.5
+    picked = nil
+    draw()
+  elseif e == "mouse_up" then
+    drag = nil
+  elseif e == "mouse_scroll" then
+    zoom(a)
+    draw()
+  elseif e == "key" then
+    local step = view.scale * 4
+    if a == keys.left then view.cx = view.cx - step; followMe = false
+    elseif a == keys.right then view.cx = view.cx + step; followMe = false
+    elseif a == keys.up then view.cz = view.cz - step * 1.5; followMe = false
+    elseif a == keys.down then view.cz = view.cz + step * 1.5; followMe = false
+    elseif a == keys.equals or a == keys.numPadAdd then zoom(-1)
+    elseif a == keys.minus or a == keys.numPadSubtract then zoom(1) end
+    draw()
+  elseif e == "term_resize" then draw()
+  end
+end
+]] },
+  { path = "hollow/apps/notes.lua", data = [[
+-- HollowOS Notes: quick notes (coordinates, gate addresses, to-dos), kept in /hollow/data/notes
+-- so they go into backups too.
+local ui, theme = hollow.ui, hollow.theme
+local DIR = "/hollow/data/notes"
+if not fs.exists(DIR) then fs.makeDir(DIR) end
+
+local notes, sel, scroll, view = {}, nil, 0, 0
+local rows, btns = {}, {}
+
+local function load()
+  notes = {}
+  for _, f in ipairs(fs.list(DIR)) do
+    local p = fs.combine(DIR, f)
+    if not fs.isDir(p) then
+      local h = fs.open(p, "r"); local text = h and h.readAll() or ""; if h then h.close() end
+      notes[#notes + 1] = { file = p, title = f:gsub("%.txt$", ""), text = text }
+    end
+  end
+  table.sort(notes, function(a, b) return a.title:lower() < b.title:lower() end)
+end
+
+local function draw()
+  local w, h = term.getSize()
+  ui.clear(theme.bg)
+  ui.header("Notes", #notes .. " note" .. (#notes == 1 and "" or "s"))
+  rows = {}
+  local listW = (w >= 40) and math.floor(w * 0.35) or w
+  local per = h - 3
+  if #notes == 0 then
+    for i, l in ipairs(ui.wrap("No notes yet. Press New to write one: gate addresses, coordinates, things to build.", listW - 2)) do
+      ui.text(2, 2 + i, l, theme.dim, theme.bg)
+    end
+  end
+  scroll = math.max(0, math.min(scroll, math.max(0, #notes - per)))
+  for i = 1, per do
+    local idx = i + scroll
+    local n = notes[idx]
+    if not n then break end
+    local y = 2 + i
+    local on = idx == sel
+    ui.fill(1, y, listW, 1, on and theme.accent or theme.bg)
+    ui.text(2, y, ui.trunc(n.title, listW - 2), on and theme.onAccent or theme.text, on and theme.accent or theme.bg)
+    rows[#rows + 1] = { idx = idx, x = 1, y = y, w = listW, h = 1 }
+  end
+  -- the selected note's text, on the right (wide screens) or instead of the list (narrow)
+  local n = sel and notes[sel]
+  if n and listW < w then
+    ui.fill(listW + 1, 2, 1, h - 2, theme.panel)
+    local lines = ui.wrap(n.text ~= "" and n.text or "(empty)", w - listW - 3)
+    view = math.max(0, math.min(view, math.max(0, #lines - (h - 3))))
+    for i = 1, h - 3 do
+      local l = lines[i + view]
+      if not l then break end
+      ui.text(listW + 3, 2 + i, l, n.text ~= "" and theme.text or theme.dim, theme.bg)
+    end
+  end
+  ui.fill(1, h, w, 1, theme.panel)
+  local items = { { id = "new", label = "New" } }
+  if n then
+    items[#items + 1] = { id = "edit", label = "Edit", bg = theme.bar, fg = theme.text }
+    items[#items + 1] = { id = "rename", label = "Rename", bg = theme.bar, fg = theme.text }
+    items[#items + 1] = { id = "delete", label = "Delete", bg = theme.bar, fg = theme.err }
+  end
+  btns = ui.buttonRow(2, h, items, w)
+end
+
+local function safeName(t)
+  t = t:gsub("[^%w%s%-_%.']", ""):gsub("^%s+", ""):gsub("%s+$", "")
+  return t ~= "" and t or nil
+end
+
+local function act(id)
+  local n = sel and notes[sel]
+  if id == "new" then
+    local t = ui.prompt("New note", "Title:", "")
+    t = t and safeName(t)
+    if not t then return end
+    local p = fs.combine(DIR, t .. ".txt")
+    if not fs.exists(p) then local f = fs.open(p, "w"); f.close() end
+    hollow.open("editor", p)
+  elseif id == "edit" and n then
+    hollow.open("editor", n.file)
+  elseif id == "rename" and n then
+    local t = ui.prompt("Rename", "New title:", n.title)
+    t = t and safeName(t)
+    if not t or t == n.title then return end
+    local p = fs.combine(DIR, t .. ".txt")
+    if fs.exists(p) then ui.alert("Rename", "There's already a note called " .. t .. "."); return end
+    fs.move(n.file, p)
+  elseif id == "delete" and n then
+    if ui.confirm("Delete", "Delete the note " .. n.title .. "?", "Delete", true) then fs.delete(n.file); sel = nil end
+  end
+  load()
+end
+
+load()
+draw()
+local refresh = os.startTimer(2) -- pick up edits made in the Editor tab
+while true do
+  local e, a, x, y = os.pullEvent()
+  if e == "mouse_click" then
+    local id = ui.hitAny(btns, x, y)
+    if id then act(id)
+    else
+      for _, r in ipairs(rows) do if ui.hit(r, x, y) then sel = r.idx; view = 0 end end
+    end
+    draw()
+  elseif e == "mouse_scroll" then
+    local w = term.getSize()
+    local listW = (w >= 40) and math.floor(w * 0.35) or w
+    if x > listW then view = math.max(0, view + a) else scroll = math.max(0, scroll + a) end
+    draw()
+  elseif e == "timer" and a == refresh then
+    local title = sel and notes[sel] and notes[sel].title
+    load()
+    if title then for i, n in ipairs(notes) do if n.title == title then sel = i end end end
+    draw()
+    refresh = os.startTimer(2)
+  elseif e == "term_resize" then draw()
+  end
+end
+]] },
+  { path = "hollow/apps/settings.lua", data = [[
+-- HollowOS Settings
+local ui, theme = hollow.ui, hollow.theme
+local cfg = hollow.config
+local rows = {}
+
+local function draw()
+  local w, h = term.getSize()
+  ui.clear(theme.bg)
+  ui.header("Settings")
+  rows = {}
+  local y = 3
+  -- one blank line between rows when they fit, none when they don't
+  local gap = (h >= 3 + 12 * 2 + 3) and 2 or 1
+  local function item(id, label, value, valueCol)
+    ui.fill(1, y, w, 1, theme.panel)
+    local v = ui.trunc(value, math.max(4, math.floor(w / 3)))
+    ui.text(2, y, ui.trunc(label, w - #v - 4), theme.text, theme.panel)
+    ui.text(w - #v - 1, y, v, valueCol or theme.moon, theme.panel)
+    rows[#rows + 1] = { id = id, x = 1, y = y, w = w, h = 1 }
+    y = y + gap
+  end
+  local accentLabel = "Moonfire"
+  for _, a in ipairs(theme.accents) do if a.id == theme.accentId then accentLabel = a.label end end
+  item("accent", "Accent colour", accentLabel, theme.accent)
+  item("label", "Computer name", os.getComputerLabel() or "(none)")
+  item("user", "Username", cfg.user or "-")
+  item("password", "Password", hollow.hasPassword() and "Change" or "Not set")
+  item("login", "Ask for password at boot", (cfg.requireLogin and hollow.hasPassword()) and "On" or "Off")
+  item("splash", "Boot splash", cfg.splash and "On" or "Off")
+  item("autolock", "Auto-lock when idle", (cfg.autoLock and hollow.hasPassword()) and (cfg.autoLock .. " min") or "Off")
+  item("sounds", "Alert sounds (speaker)", cfg.sounds == false and "Off" or "On")
+  item("users", "Accounts", #hollow.accounts() .. " (manage)")
+  item("backup", "Backup to disk", "Back up / Restore")
+  local up = hollow.updater
+  if up then
+    local modes = { auto = "Automatic", ask = "Ask first", manual = "Only when I check" }
+    item("upmode", "Updates", modes[cfg.update.mode] or "Automatic")
+    local label, col = "Check now", theme.moon
+    if up.ready then label, col = "Restart to finish", theme.ok
+    elseif up.state == "available" then label, col = "Install " .. tostring(up.latest), theme.ok
+    elseif up.state == "checking" then label = "Checking..."
+    elseif up.state == "downloading" then
+      label = "Downloading" .. (up.progress and (" " .. up.progress.done .. "/" .. up.progress.total) or "...")
+    elseif up.state == "installing" then label = "Installing..." end
+    item("update", (hollow.name or "HollowOS") .. " " .. hollow.version, label, col)
+    if up.message and y <= h then
+      for _, l in ipairs(ui.wrap(up.message, w - 2)) do
+        if y > h then break end
+        ui.text(2, y, l, up.state == "error" and theme.err or theme.dim, theme.bg)
+        y = y + 1
+      end
+      y = y + 1
+    end
+  end
+  if y <= h then
+    ui.text(2, y, ui.trunc((hollow.name or "HollowOS") .. " " .. hollow.version .. " \7 Darkmoon Hollow", w - 2), theme.dim, theme.bg)
+  end
+end
+
+local function changePassword()
+  if hollow.hasPassword() then
+    local cur = ui.prompt("Password", "Current password:", "", "\7")
+    if not cur then return end
+    if not hollow.checkPassword(cur) then ui.alert("Password", "That's not your current password."); return end
+  end
+  local pw = ui.prompt("Password", "New password (leave empty to remove it):", "", "\7")
+  if not pw then return end
+  if pw ~= "" then
+    local again = ui.prompt("Password", "Type it again:", "", "\7")
+    if again ~= pw then ui.alert("Password", "The passwords didn't match. Nothing changed."); return end
+  end
+  hollow.setPassword(pw)
+  if pw ~= "" then cfg.requireLogin = true; hollow.saveConfig() end
+  hollow.notify(pw == "" and "Password removed" or "Password changed")
+end
+
+-- Backups: /hollow/data (settings, password, waypoints, bookmarks, security, logs) <-> a floppy disk
+local function findDisk()
+  for _, name in ipairs(peripheral.getNames()) do
+    if peripheral.getType(name) == "drive" and disk.hasData(name) then
+      return disk.getMountPath(name), name
+    end
+  end
+end
+
+local function copyTree(from, to)
+  if fs.exists(to) then fs.delete(to) end
+  fs.copy(from, to)
+end
+
+local function backupMenu()
+  local mount, drive = findDisk()
+  if not mount then
+    ui.alert("Backups", "Put a floppy disk in a disk drive next to this computer (or connected through a wired modem), then try again.")
+    return
+  end
+  local dest = "/" .. mount .. "/hollow-backup"
+  local has = fs.exists(dest .. "/data")
+  local opts = { "Back up this computer to the disk" }
+  if has then opts[2] = "Restore from the disk (replaces this computer's settings)" end
+  local i = ui.choose("Backups", opts)
+  if i == 1 then
+    if not fs.exists("/hollow/data") then ui.alert("Backups", "Nothing to back up yet."); return end
+    hollow.saveConfig()
+    local need = 0
+    local function size(p)
+      if fs.isDir(p) then for _, f in ipairs(fs.list(p)) do size(fs.combine(p, f)) end else need = need + fs.getSize(p) end
+    end
+    size("/hollow/data")
+    local free = fs.getFreeSpace("/" .. mount)
+    if has then -- the old backup is replaced, so its space counts as free
+      local old = need; need = 0; size(dest); free = free + need; need = old
+    end
+    if need > free then
+      ui.alert("Backups", "The disk is too full. It needs about " .. math.ceil(need / 1024) .. " KB free.")
+      return
+    end
+    local ok, err = pcall(copyTree, "/hollow/data", dest .. "/data")
+    if not ok then ui.alert("Backups", "The backup failed: " .. tostring(err)); return end
+    local f = fs.open(dest .. "/info", "w")
+    f.write(textutils.serialize({
+      from = os.getComputerLabel() or ("Computer #" .. os.getComputerID()),
+      id = os.getComputerID(), version = hollow.version, day = os.day(),
+    }))
+    f.close()
+    pcall(disk.setLabel, drive, "HollowOS backup")
+    hollow.notify("Backed up to the disk")
+  elseif i == 2 then
+    local info = {}
+    if fs.exists(dest .. "/info") then
+      local f = fs.open(dest .. "/info", "r"); info = textutils.unserialize(f.readAll()) or {}; f.close()
+    end
+    local msg = "Restore the backup" .. (info.from and (" from " .. info.from) or "") ..
+      (info.day and (" (day " .. info.day .. ")") or "") ..
+      "? This computer's settings, password, waypoints and logs are replaced, then it restarts."
+    if not ui.confirm("Restore", msg, "Restore") then return end
+    if fs.exists("/hollow/data") then
+      if fs.exists("/hollow/data.old") then fs.delete("/hollow/data.old") end
+      fs.move("/hollow/data", "/hollow/data.old")
+    end
+    local ok, err = pcall(fs.copy, dest .. "/data", "/hollow/data")
+    if not ok then
+      if fs.exists("/hollow/data.old") then fs.move("/hollow/data.old", "/hollow/data") end
+      ui.alert("Restore", "The restore failed: " .. tostring(err))
+      return
+    end
+    if fs.exists("/hollow/data.old") then fs.delete("/hollow/data.old") end
+    os.reboot()
+  end
+end
+
+local function act(id)
+  if id == "accent" then
+    local opts = {}
+    for i, a in ipairs(theme.accents) do opts[i] = a.label end
+    local i = ui.choose("Accent colour", opts)
+    if i then hollow.setAccent(theme.accents[i].id) end
+  elseif id == "label" then
+    local v = ui.prompt("Computer name", "Shown on the login screen and in the world:", os.getComputerLabel() or "")
+    if v then os.setComputerLabel(v ~= "" and v or nil) end
+  elseif id == "user" then
+    local v = ui.prompt("Username", nil, cfg.user or "")
+    if v and v ~= "" then cfg.user = v; hollow.saveConfig() end
+  elseif id == "password" then
+    changePassword()
+  elseif id == "login" then
+    if not hollow.hasPassword() then
+      ui.alert("No password", "Set a password first.")
+    else
+      cfg.requireLogin = not cfg.requireLogin
+      hollow.saveConfig()
+    end
+  elseif id == "upmode" then
+    local i = ui.choose("Updates from GitHub", { "Automatic (install by itself)", "Ask first", "Only when I check" })
+    if i then hollow.updater.setMode(({ "auto", "ask", "manual" })[i]) end
+  elseif id == "update" then
+    local up = hollow.updater
+    if up.ready then
+      if ui.confirm("Restart", "Close all apps and restart to finish the update?", "Restart") then os.reboot() end
+    elseif up.state == "available" then os.queueEvent("hollow_update_install")
+    elseif up.state ~= "checking" and up.state ~= "downloading" and up.state ~= "installing" then
+      os.queueEvent("hollow_update_check", "install")
+    end
+  elseif id == "users" then
+    if not hollow.hasPassword() then
+      ui.alert("Accounts", "Set your own password first. Other accounts sign in on the lock screen, so it has to be on.")
+      return
+    end
+    local ROLE_HELP = { admin = "Admin: everything", user = "User: all apps except Settings, Terminal, Lua, Automate, Monitors, Devices, Redstone", guest = "Guest: Map, Chat, Notes, Browser, Calc, Timers, Alerts, Changes" }
+    while true do
+      local list = hollow.accounts()
+      local opts = { "+ Add an account" }
+      for i = 2, #list do opts[#opts + 1] = list[i].name .. "  (" .. list[i].role .. ")" end
+      local i = ui.choose("Accounts (you: " .. (cfg.user or "owner") .. ", admin)", opts)
+      if not i then break end
+      if i == 1 then
+        local name = ui.prompt("New account", "Name:", "")
+        if name and name ~= "" then
+          local taken = false
+          for _, a in ipairs(list) do if a.name:lower() == name:lower() then taken = true end end
+          if taken then ui.alert("New account", "There's already an account called " .. name .. ".")
+          else
+            local r = ui.choose("What can " .. name .. " do?", { ROLE_HELP.guest, ROLE_HELP.user, ROLE_HELP.admin })
+            if r then
+              local pw = ui.prompt("Password for " .. name, "Leave empty for no password (fine for guests).", "", "*")
+              if pw ~= nil then hollow.addUser(name, pw, ({ "guest", "user", "admin" })[r]) end
+            end
+          end
+        end
+      else
+        local acc = list[i]
+        local a = ui.choose(acc.name, { "Change what they can do", "Change password", "Remove the account" })
+        if a == 1 then
+          local r = ui.choose("What can " .. acc.name .. " do?", { ROLE_HELP.guest, ROLE_HELP.user, ROLE_HELP.admin })
+          if r then hollow.setUserRole(acc.name, ({ "guest", "user", "admin" })[r]) end
+        elseif a == 2 then
+          local pw = ui.prompt("Password for " .. acc.name, "New password (empty for none):", "", "*")
+          if pw ~= nil then hollow.setUserPassword(acc.name, pw) end
+        elseif a == 3 and ui.confirm("Remove", "Remove the account " .. acc.name .. "?", "Remove", true) then
+          hollow.removeUser(acc.name)
+        end
+      end
+      draw()
+    end
+  elseif id == "autolock" then
+    if not hollow.hasPassword() then ui.alert("Auto-lock", "Set a password first, so the lock screen keeps people out."); return end
+    local opts = { "Off", "2 minutes", "5 minutes", "10 minutes", "30 minutes" }
+    local vals = { nil, 2, 5, 10, 30 }
+    local i = ui.choose("Lock after nobody uses it for...", opts)
+    if i then cfg.autoLock = vals[i]; hollow.saveConfig() end
+  elseif id == "sounds" then
+    cfg.sounds = cfg.sounds == false
+    hollow.saveConfig()
+    if cfg.sounds ~= false and hollow.sounds then hollow.sounds.test() end
+  elseif id == "backup" then
+    backupMenu()
+  elseif id == "splash" then
+    cfg.splash = not cfg.splash
+    hollow.saveConfig()
+  end
+end
+
+draw()
+while true do
+  local e, a, x, y = os.pullEvent()
+  if e == "mouse_click" then
+    for _, r in ipairs(rows) do
+      if ui.hit(r, x, y) then act(r.id); break end
+    end
+    draw()
+  elseif e == "term_resize" or e == "hollow_update" then draw()
+  end
+end
+]] },
+  { path = "hollow/apps/terminal.lua", data = [[
+-- HollowOS Terminal: a CraftOS shell inside a HollowOS tab. Type 'exit' to close.
+term.setBackgroundColor(colors.black)
+term.setTextColor(colors.white)
+term.clear()
+term.setCursorPos(1, 1)
+term.setTextColor(hollow.theme.accent)
+print((hollow.name or "HollowOS") .. " " .. hollow.version .. " terminal")
+term.setTextColor(hollow.theme.dim)
+print("Type 'exit' to close this tab.")
+term.setTextColor(colors.white)
+-- Passing our shell as the parent stops the new shell re-running /startup.
+os.run({ shell = shell }, "/rom/programs/shell.lua")
+]] },
+  { path = "hollow/apps/timers.lua", data = [[
+-- HollowOS Timers: countdowns (real time) and daily alarms (in-game time).
+local ui, theme = hollow.ui, hollow.theme
+local tm = hollow.timers
+local sel = nil
+local rows, btns = {}, {}
+
+if not tm then
+  ui.clear(theme.bg); ui.header("Timers")
+  ui.text(2, 3, "The timers service isn't running.", theme.err, theme.bg)
+  os.pullEvent("key")
+  return
+end
+
+local function clockText(h)
+  local hh, mm = math.floor(h), math.floor((h % 1) * 60 + 0.5)
+  if mm == 60 then hh, mm = hh + 1, 0 end
+  local ampm = hh % 24 >= 12 and "PM" or "AM"
+  local h12 = hh % 12; if h12 == 0 then h12 = 12 end
+  return string.format("%d:%02d %s", h12, mm, ampm)
+end
+
+local function left(s)
+  s = math.ceil(s)
+  if s >= 3600 then return string.format("%d:%02d:%02d", math.floor(s / 3600), math.floor(s % 3600 / 60), s % 60) end
+  return string.format("%d:%02d", math.floor(s / 60), s % 60)
+end
+
+-- "5", "5m", "90s", "1h30", "1:30" (minutes:seconds) -> seconds
+local function parseDuration(s)
+  s = (s or ""):lower():gsub("%s", "")
+  if s == "" then return end
+  local m, sec = s:match("^(%d+):(%d%d)$")
+  if m then return tonumber(m) * 60 + tonumber(sec) end
+  local total, found = 0, false
+  for n, unit in s:gmatch("(%d+%.?%d*)([hms]?)") do
+    found = true
+    n = tonumber(n)
+    if unit == "h" then total = total + n * 3600
+    elseif unit == "s" then total = total + n
+    else total = total + n * 60 end -- plain numbers are minutes
+  end
+  if found and total > 0 then return math.floor(total) end
+end
+
+local function parseTime(s)
+  s = (s or ""):lower():gsub("%s", "")
+  local h, m, ap = s:match("^(%d+):?(%d*)([ap]?)m?$")
+  h, m = tonumber(h), tonumber(m ~= "" and m or "0")
+  if not h or not m or m > 59 then return end
+  if ap == "p" and h < 12 then h = h + 12 elseif ap == "a" and h == 12 then h = 0 end
+  if h > 23 then return end
+  return h + m / 60
+end
+
+local function draw()
+  local w, h = term.getSize()
+  ui.clear(theme.bg)
+  local list = tm.list()
+  ui.header("Timers", "In-game " .. textutils.formatTime(os.time(), false))
+  rows = {}
+  if #list == 0 then
+    for i, l in ipairs(ui.wrap("No timers. New timer counts down real minutes (for a furnace, a crop, a break). New alarm goes off every in-game day at a time you pick.", w - 3)) do
+      ui.text(2, 2 + i, l, theme.dim, theme.bg)
+    end
+  end
+  for i, t in ipairs(list) do
+    local y = 2 + i
+    if y > h - 2 then break end
+    local on = i == sel
+    local bg = on and theme.accent or theme.bg
+    ui.fill(1, y, w, 1, bg)
+    local right, col
+    if t.kind == "countdown" then
+      if t.done then right, col = "DONE", colors.yellow
+      else right, col = left(tm.remaining(t)), theme.ok end
+      ui.text(2, y, "\7", t.done and colors.yellow or theme.ok, bg)
+    else
+      right, col = clockText(t.hour) .. " daily", theme.moon
+      ui.text(2, y, "@", theme.moon, bg)
+    end
+    ui.text(4, y, ui.trunc(t.name, w - #right - 6), on and theme.onAccent or theme.text, bg)
+    ui.text(w - #right, y, right, on and theme.onAccent or col, bg)
+    rows[#rows + 1] = { idx = i, x = 1, y = y, w = w, h = 1 }
+  end
+  ui.fill(1, h, w, 1, theme.panel)
+  local items = {
+    { id = "timer", label = "New timer" },
+    { id = "alarm", label = "New alarm", bg = theme.bar, fg = theme.text },
+  }
+  local t = sel and list[sel]
+  if t then
+    if t.kind == "countdown" then items[#items + 1] = { id = "again", label = "Restart", bg = theme.bar, fg = theme.text } end
+    items[#items + 1] = { id = "remove", label = "Remove", bg = theme.bar, fg = theme.err }
+  end
+  btns = ui.buttonRow(2, h, items, w)
+end
+
+local function act(id)
+  if id == "timer" then
+    local d = parseDuration(ui.prompt("New timer", "How long? Minutes, or like 1h30, 90s, 4:30:", "5"))
+    if not d then return end
+    local n = ui.prompt("New timer", "Name it:", "Timer")
+    if not n or n == "" then return end
+    tm.addCountdown(n, d)
+  elseif id == "alarm" then
+    local t = parseTime(ui.prompt("New alarm", "In-game time, like 6:00 AM or 18:30:", "6:00 AM"))
+    if not t then return end
+    local n = ui.prompt("New alarm", "Name it:", "Alarm")
+    if not n or n == "" then return end
+    tm.addAlarm(n, t)
+  elseif id == "again" and sel then tm.restart(sel)
+  elseif id == "remove" and sel then tm.remove(sel); sel = nil
+  end
+end
+
+draw()
+while true do
+  local e, a, x, y = os.pullEvent()
+  if e == "hollow_timers" or e == "term_resize" then draw()
+  elseif e == "mouse_click" then
+    local id = ui.hitAny(btns, x, y)
+    if id then act(id)
+    else
+      local hit = false
+      for _, r in ipairs(rows) do if ui.hit(r, x, y) then sel = (sel == r.idx) and nil or r.idx; hit = true end end
+      if not hit then sel = nil end
+    end
+    draw()
+  end
+end
+]] },
+  { path = "hollow/apps/todo.lua", data = [[
+-- HollowOS To-do: a checklist for the base (things to build, find or fix). Kept in backups.
+local ui, theme = hollow.ui, hollow.theme
+local FILE = "/hollow/data/todo"
+local list = {}   -- { text, done, by }
+local scroll, rows, btns = 0, {}, {}
+local hideDone = false
+
+local function load()
+  if fs.exists(FILE) then
+    local f = fs.open(FILE, "r"); list = textutils.unserialize(f.readAll()) or {}; f.close()
+  end
+end
+local function save()
+  local f = fs.open(FILE, "w"); f.write(textutils.serialize(list)); f.close()
+end
+
+local function shown()
+  local out = {}
+  for i, t in ipairs(list) do if not (hideDone and t.done) then out[#out + 1] = i end end
+  return out
+end
+
+local function draw()
+  local w, h = term.getSize()
+  ui.clear(theme.bg)
+  local left = 0
+  for _, t in ipairs(list) do if not t.done then left = left + 1 end end
+  ui.header("To-do", left .. " to do, " .. (#list - left) .. " done")
+  rows = {}
+  local idx = shown()
+  local top, per = 3, h - 4
+  scroll = math.max(0, math.min(scroll, math.max(0, #idx - per)))
+  if #list == 0 then
+    ui.text(2, top, "Nothing to do. Press Add (or just start typing).", theme.dim, theme.bg)
+  end
+  for r = 1, per do
+    local i = idx[r + scroll]
+    if not i then break end
+    local t = list[i]
+    local y = top + r - 1
+    ui.text(2, y, t.done and "[x]" or "[ ]", t.done and theme.ok or theme.moon, theme.bg)
+    local by = t.by and ("  " .. t.by) or ""
+    ui.text(6, y, ui.trunc(t.text, w - 7 - #by), t.done and theme.dim or theme.text, theme.bg)
+    if #by > 0 then ui.text(w - #by, y, by, theme.dim, theme.bg) end
+    rows[#rows + 1] = { i = i, box = { x = 1, y = y, w = 5, h = 1 }, line = { x = 6, y = y, w = w - 6, h = 1 } }
+  end
+  ui.text(2, h - 1, "Click [ ] to tick, the text to edit or delete.", theme.dim, theme.bg)
+  ui.fill(1, h, w, 1, theme.panel)
+  btns = ui.buttonRow(2, h, {
+    { id = "add", label = "Add" },
+    { id = "hide", label = hideDone and "Show done" or "Hide done", bg = theme.bar, fg = theme.text },
+    { id = "clear", label = "Clear done", bg = theme.bar, fg = theme.err },
+  }, w)
+end
+
+local function add(start)
+  local t = ui.prompt("To-do", "What needs doing?", start or "")
+  if t and t ~= "" then
+    list[#list + 1] = { text = t, done = false, by = hollow.user and hollow.user() or nil }
+    save()
+  end
+end
+
+load()
+draw()
+while true do
+  local e, a, x, y = os.pullEvent()
+  if e == "mouse_click" then
+    local id = ui.hitAny(btns, x, y)
+    if id == "add" then add()
+    elseif id == "hide" then hideDone = not hideDone
+    elseif id == "clear" then
+      for i = #list, 1, -1 do if list[i].done then table.remove(list, i) end end
+      save()
+    else
+      for _, r in ipairs(rows) do
+        if ui.hit(r.box, x, y) then list[r.i].done = not list[r.i].done; save()
+        elseif ui.hit(r.line, x, y) then
+          local c = ui.choose(list[r.i].text, { "Edit", "Delete" })
+          if c == 1 then
+            local t = ui.prompt("Edit", nil, list[r.i].text)
+            if t and t ~= "" then list[r.i].text = t; save() end
+          elseif c == 2 then table.remove(list, r.i); save() end
+        end
+      end
+    end
+    draw()
+  elseif e == "char" then add(a); draw()
+  elseif e == "mouse_scroll" then scroll = math.max(0, scroll + a); draw()
+  elseif e == "term_resize" then draw()
+  end
+end
+]] },
+  { path = "hollow/apps/turtles.lua", data = [[
+-- HollowOS Turtles: every turtle running HollowOS with the same share code (Alerts > Share).
+-- See fuel, items and position; drive them; start a mining program.
+local ui, theme, cfg = hollow.ui, hollow.theme, hollow.config
+local PROTOCOL = "hollow_turtle"
+local turtles, order = {}, {}      -- id -> status (+ seen = os.clock())
+local sel, seq = nil, 0
+local pending = nil                -- { seq, to, msg, tries, timer }
+local note = nil                   -- { text, ok, untilT }
+local rows, btns, pad = {}, {}, {}
+
+local function code() return cfg.share and cfg.share.code end
+
+local function openModems()
+  for _, n in ipairs(peripheral.getNames()) do
+    if peripheral.getType(n) == "modem" and not rednet.isOpen(n) then pcall(rednet.open, n) end
+  end
+  return rednet.isOpen()
+end
+
+local function remember(st)
+  if type(st) ~= "table" or not st.id then return end
+  if not turtles[st.id] then order[#order + 1] = st.id end
+  st.seen = os.clock()
+  turtles[st.id] = st
+end
+
+local function send(id, msg)
+  if pending then return end -- one at a time, so moves happen in order
+  seq = seq + 1
+  msg.kind, msg.code, msg.to, msg.seq = "command", code(), id, seq
+  pending = { seq = seq, to = id, msg = msg, tries = 1, timer = os.startTimer(1.5) }
+  rednet.send(id, msg, PROTOCOL)
+end
+
+local function fuelText(t)
+  if t.fuel == "unlimited" then return "unlimited" end
+  return tostring(t.fuel)
+end
+
+local function draw()
+  local w, h = term.getSize()
+  ui.clear(theme.bg)
+  local live = 0
+  for _, id in ipairs(order) do if os.clock() - turtles[id].seen < 20 then live = live + 1 end end
+  ui.header("Turtles", live .. " online")
+  rows, pad = {}, {}
+  if not code() then
+    for i, l in ipairs(ui.wrap("Set a share code first: Alerts > Share on this computer, and the same code on each turtle running HollowOS (Alerts > Share there too). Each needs a wireless or ender modem.", w - 3)) do
+      ui.text(2, 2 + i, l, theme.dim, theme.bg)
+    end
+    btns = {}
+    return
+  end
+  if #order == 0 then
+    for i, l in ipairs(ui.wrap("Listening... Turtles running HollowOS with the same share code and a modem show up here within a few seconds.", w - 3)) do
+      ui.text(2, 2 + i, l, theme.dim, theme.bg)
+    end
+  end
+  -- the list (left, or the top on narrow screens)
+  local wide = w >= 44
+  local listW = wide and 22 or w
+  local maxRows = wide and (h - 3) or math.min(#order, 4)
+  for i, id in ipairs(order) do
+    if i > maxRows then break end
+    local t = turtles[id]
+    local y = 2 + i
+    local on = sel == id
+    local stale = os.clock() - t.seen > 20
+    local bg = on and theme.accent or theme.bg
+    ui.fill(1, y, listW, 1, bg)
+    ui.text(2, y, "\7", stale and theme.dim or (t.busy and colors.yellow or theme.ok), bg)
+    ui.text(4, y, ui.trunc(t.label, listW - 4), on and theme.onAccent or (stale and theme.dim or theme.text), bg)
+    rows[#rows + 1] = { id = id, x = 1, y = y, w = listW, h = 1 }
+  end
+  -- details and controls for the selected turtle
+  local t = sel and turtles[sel]
+  btns = {}
+  if not t then return end
+  local x0 = wide and (listW + 2) or 2
+  local y = wide and 3 or (3 + maxRows + 1)
+  local dw = w - x0
+  local function line(label, value, col)
+    if y > h - 1 then return end
+    ui.text(x0, y, label, theme.dim, theme.bg)
+    ui.text(x0 + 9, y, ui.trunc(tostring(value), dw - 9), col or theme.text, theme.bg)
+    y = y + 1
+  end
+  local lowFuel = type(t.fuel) == "number" and t.fuel < 100
+  line("Fuel", fuelText(t), lowFuel and theme.err or theme.ok)
+  line("Items", t.items .. " in " .. t.slots .. "/16 slots")
+  line("Slot", t.selected .. (t.holding and (" " .. (t.holding:match(":(.+)$") or t.holding)) or ""))
+  line("Where", t.pos and (t.pos.x .. ", " .. t.pos.y .. ", " .. t.pos.z) or "no GPS")
+  line("Doing", t.busy or "idle", t.busy and colors.yellow or theme.dim)
+  if os.clock() - t.seen > 20 then line("Seen", math.floor(os.clock() - t.seen) .. "s ago", theme.err) end
+  y = y + 1
+  -- the driving pad
+  --      [Up]  [ ^ ]  [Dn]
+  --      [ < ] [ v ]  [ > ]
+  local keys_ = {
+    { { "up", "Up" }, { "forward", "\24" }, { "down", "Dn" } },
+    { { "left", "\27" }, { "back", "\25" }, { "right", "\26" } },
+    { { "digUp", "Dig\24" }, { "dig", "Dig" }, { "digDown", "Dig\25" } },
+  }
+  for r, row in ipairs(keys_) do
+    if y + r - 1 > h - 1 then break end
+    for c, k in ipairs(row) do
+      local bx = x0 + (c - 1) * 6
+      local isDig = r == 3
+      ui.fill(bx, y + r - 1, 5, 1, isDig and colors.orange or theme.panel)
+      ui.text(bx + math.floor((5 - #k[2]) / 2), y + r - 1, k[2], isDig and colors.black or theme.text, isDig and colors.orange or theme.panel)
+      pad[#pad + 1] = { cmd = k[1], x = bx, y = y + r - 1, w = 5, h = 1 }
+    end
+  end
+  if note and os.clock() < note.untilT and y + 3 <= h - 1 then
+    ui.text(x0, y + 3, ui.trunc(note.text, dw), note.ok and theme.ok or theme.err, theme.bg)
+  end
+  if pending then ui.text(w - 4, 2, "...", colors.yellow, theme.bg) end
+  ui.fill(1, h, w, 1, theme.panel)
+  local items = {
+    { id = "refuel", label = "Refuel" },
+    { id = "run", label = "Run", bg = theme.bar, fg = theme.text },
+  }
+  if t.busy then items[#items + 1] = { id = "stop", label = "Stop", bg = theme.err, fg = colors.white } end
+  items[#items + 1] = { id = "slot", label = "Slot", bg = theme.bar, fg = theme.text }
+  btns = ui.buttonRow(2, h, items, w)
+end
+
+local function act(id)
+  if not sel then return end
+  if id == "refuel" then send(sel, { cmd = "refuel" })
+  elseif id == "stop" then send(sel, { cmd = "stop" })
+  elseif id == "slot" then
+    local s = tonumber(ui.prompt("Select slot", "Slot 1 to 16:", tostring(turtles[sel].selected or 1)))
+    if s then send(sel, { cmd = "select", slot = s }) end
+  elseif id == "run" then
+    local progs = {
+      { "excavate", "Excavate: dig a square hole to bedrock", "Width of the square:", "8" },
+      { "tunnel", "Tunnel: 3x2 tunnel forward", "How long?", "16" },
+      { "refuel", "Refuel from its inventory", nil },
+      { "go", "Go: moves like 'forward 5 up 2'", "Moves (like: forward 5 up 2):", "forward 5" },
+      { "turn", "Turn: 'left' or 'right 2'", "Turns:", "left" },
+      { "dance", "Dance", nil },
+    }
+    local opts = {}
+    for i, p in ipairs(progs) do opts[i] = p[2] end
+    local i = ui.choose("Run on " .. turtles[sel].label, opts)
+    if not i then return end
+    local p = progs[i]
+    local args = {}
+    if p[3] then
+      local a = ui.prompt(p[1], p[3], p[4])
+      if not a or a == "" then return end
+      for word in a:gmatch("%S+") do args[#args + 1] = word end
+    end
+    send(sel, { cmd = "run", program = p[1], args = args })
+  end
+end
+
+local KEYMAP = { [keys.w] = "forward", [keys.s] = "back", [keys.a] = "left", [keys.d] = "right",
+  [keys.space] = "up", [keys.leftShift] = "down", [keys.e] = "dig", [keys.r] = "digUp", [keys.f] = "digDown" }
+
+openModems()
+draw()
+local redraw = os.startTimer(2)
+while true do
+  local e, a, b, c = os.pullEvent()
+  if e == "rednet_message" and c == PROTOCOL and type(b) == "table" and code() and b.code == code() then
+    if b.kind == "status" then remember(b)
+    elseif b.kind == "reply" and pending and b.seq == pending.seq then
+      remember(b.status)
+      local info = b.info or (b.ok and "Done" or "Couldn't")
+      note = { text = (b.ok and "" or "Blocked: ") .. tostring(info), ok = b.ok, untilT = os.clock() + 3 }
+      if b.ok and pending.msg.cmd ~= "run" and not b.info then note = nil end
+      pending = nil
+    end
+    draw()
+  elseif e == "timer" and pending and a == pending.timer then
+    if pending.tries >= 3 then
+      note = { text = "No answer from the turtle", ok = false, untilT = os.clock() + 4 }
+      pending = nil
+    else
+      pending.tries = pending.tries + 1
+      pending.timer = os.startTimer(1.5)
+      rednet.send(pending.to, pending.msg, PROTOCOL)
+    end
+    draw()
+  elseif e == "timer" and a == redraw then
+    openModems(); draw(); redraw = os.startTimer(2)
+  elseif e == "mouse_click" then
+    local id = ui.hitAny(btns, b, c)
+    if id then act(id)
+    else
+      local hit = false
+      for _, p in ipairs(pad) do if ui.hit(p, b, c) then send(sel, { cmd = p.cmd }); hit = true end end
+      if not hit then for _, r in ipairs(rows) do if ui.hit(r, b, c) then sel = r.id end end end
+    end
+    draw()
+  elseif e == "key" and sel and KEYMAP[a] then
+    send(sel, { cmd = KEYMAP[a] }); draw()
+  elseif e == "term_resize" then draw()
+  end
+end
+]] },
+  { path = "hollow/apps/whatsnew.lua", data = [[
+-- HollowOS What's New: the changelog, one release at a time.
+local ui, theme = hollow.ui, hollow.theme
+local ok, log = pcall(dofile, "/hollow/lib/changelog.lua")
+if not ok or type(log) ~= "table" then log = {} end
+
+local idx, scroll = 1, 0
+for i, r in ipairs(log) do if r.version == hollow.version then idx = i end end
+local btns, lines = {}, {}
+
+-- the release as coloured lines, wrapped to the screen
+local function build(w)
+  lines = {}
+  local r = log[idx]
+  if not r then return end
+  local function add(text, fg, indent)
+    for _, l in ipairs(ui.wrap(text, w - 2 - (indent or 0))) do
+      lines[#lines + 1] = { text = string.rep(" ", indent or 0) .. l, fg = fg }
+    end
+  end
+  lines[#lines + 1] = { text = (hollow.name or "HollowOS") .. " " .. r.version .. (r.version == hollow.version and "  (this version)" or ""), fg = theme.moon }
+  lines[#lines + 1] = { text = "" }
+  lines[#lines + 1] = { text = "Summary", fg = theme.text }
+  add(r.summary or "", theme.dim, 2)
+  local function section(name, list, colour)
+    lines[#lines + 1] = { text = "" }
+    lines[#lines + 1] = { text = name, fg = colour }
+    if not list or #list == 0 then add("- Nothing.", theme.dim, 2); return end
+    for _, item in ipairs(list) do
+      add("\7 " .. item[1], theme.text, 2)
+      add(item[2] or "", theme.dim, 6)
+    end
+  end
+  section("Added", r.added, theme.ok)
+  section("Changed", r.changed, colors.yellow)
+  section("Removed", r.removed, theme.err)
+end
+
+local function draw()
+  local w, h = term.getSize()
+  build(w)
+  ui.clear(theme.bg)
+  ui.header("What's New", #log > 0 and (idx .. " of " .. #log) or "")
+  local rows = h - 3
+  scroll = math.max(0, math.min(scroll, math.max(0, #lines - rows)))
+  for i = 1, rows do
+    local l = lines[i + scroll]
+    if not l then break end
+    ui.text(2, 1 + i, l.text, l.fg or theme.text, theme.bg)
+  end
+  if #log == 0 then ui.text(2, 3, "No changelog found.", theme.err, theme.bg) end
+  if #lines > rows then
+    local s = (scroll + rows < #lines) and "\31 more" or ""
+    ui.text(w - #s, h - 1, s, theme.dim, theme.bg)
+  end
+  ui.fill(1, h, w, 1, theme.panel)
+  btns = ui.buttonRow(2, h, {
+    { id = "newer", label = "\17 Newer", bg = idx > 1 and theme.accent or theme.bar, fg = idx > 1 and theme.onAccent or theme.dim },
+    { id = "older", label = "Older \16", bg = idx < #log and theme.accent or theme.bar, fg = idx < #log and theme.onAccent or theme.dim },
+  }, w)
+end
+
+draw()
+while true do
+  local e, a, x, y = os.pullEvent()
+  if e == "mouse_click" then
+    local id = ui.hitAny(btns, x, y)
+    if id == "newer" and idx > 1 then idx, scroll = idx - 1, 0
+    elseif id == "older" and idx < #log then idx, scroll = idx + 1, 0 end
+    draw()
+  elseif e == "mouse_scroll" then scroll = math.max(0, scroll + a); draw()
+  elseif e == "key" then
+    if a == keys.down then scroll = scroll + 1
+    elseif a == keys.up then scroll = math.max(0, scroll - 1)
+    elseif a == keys.left and idx > 1 then idx, scroll = idx - 1, 0
+    elseif a == keys.right and idx < #log then idx, scroll = idx + 1, 0 end
+    draw()
+  elseif e == "term_resize" then draw()
+  end
+end
+]] },
+  { path = "hollow/lib/changelog.lua", data = [[
+-- HollowOS Pocket changelog, newest first.
+return {
+  {
+    version = "1.0.0",
+    summary = "HollowOS for the Advanced Ender Pocket Computer: your whole base in your pocket.",
+    added = {
+      { "Base", "Opens when the pocket starts. Connects to your main HollowOS computer with its display code and shows any of its boards (overview, Stargate, security, power, storage, colony, world...) or any of its apps, live. Tap to use them, from any distance or dimension." },
+      { "Alerts", "Alerts from your base computers pop up on the pocket (set the same share code in Alerts > Share), with a chime or alarm if it has a speaker." },
+      { "Turtles", "See and drive every turtle running HollowOS with your share code." },
+      { "Map and Chat", "The map with GPS and your base's beacons, and chat with your other HollowOS computers." },
+      { "Pocket tools", "To-do, Notes, Timers, Calculator, Files and Terminal." },
+      { "Updates", "Updates itself from the HollowOS-Pocket repo." },
+    },
+    changed = {},
+    removed = {},
+  },
+}
+]] },
+  { path = "hollow/lib/html.lua", data = [[
+-- HollowOS HTML renderer: turns a web page into lines of coloured text with clickable links.
+-- No CSS, no JavaScript, no images: headings, paragraphs, lists, links, tables (as rows),
+-- preformatted text and the common inline styles.
+
+local html = {}
+
+-- URLs ------------------------------------------------------------------------
+
+function html.parseURL(u)
+  local scheme, rest = u:match("^(%a[%w+.-]*)://(.*)$")
+  if not scheme then return nil end
+  local host, path = rest:match("^([^/?#]*)(.*)$")
+  if path == "" then path = "/" end
+  return { scheme = scheme:lower(), host = host, path = path }
+end
+
+local function normalisePath(path)
+  local query = path:match("[?#].*$") or ""
+  local p = path:sub(1, #path - #query)
+  local out = {}
+  for seg in (p .. "/"):gmatch("([^/]*)/") do
+    if seg == ".." then if #out > 0 then table.remove(out) end
+    elseif seg ~= "." and seg ~= "" then out[#out + 1] = seg end
+  end
+  local s = "/" .. table.concat(out, "/")
+  if p:sub(-1) == "/" and s ~= "/" then s = s .. "/" end
+  return s .. query
+end
+
+-- Resolves a link against the page it's on. Returns nil for links we can't follow.
+function html.resolve(base, href)
+  href = href:gsub("^%s+", ""):gsub("%s+$", "")
+  if href == "" then return base end
+  if href:match("^%a[%w+.-]*:") then
+    local scheme = href:match("^(%a[%w+.-]*):"):lower()
+    if scheme == "http" or scheme == "https" or scheme == "hollow" then return href end
+    return nil -- mailto:, javascript: and friends
+  end
+  local b = html.parseURL(base)
+  if not b then return nil end
+  if href:sub(1, 2) == "//" then return b.scheme .. ":" .. href end
+  local origin = b.scheme .. "://" .. b.host
+  if href:sub(1, 1) == "/" then return origin .. normalisePath(href) end
+  if href:sub(1, 1) == "#" then return (base:gsub("#.*$", "")) .. href end
+  local basePath = b.path:gsub("[?#].*$", "")
+  if href:sub(1, 1) == "?" then return origin .. basePath .. href end
+  local dir = basePath:match("^(.*/)") or "/"
+  return origin .. normalisePath(dir .. href)
+end
+
+function html.urlencode(s)
+  return (s:gsub("[^%w%-%._~]", function(c) return string.format("%%%02X", c:byte()) end))
+end
+
+function html.urldecode(s)
+  return (s:gsub("%+", " "):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+-- Text ------------------------------------------------------------------------
+
+local NAMED = {
+  amp = "&", lt = "<", gt = ">", quot = '"', apos = "'", nbsp = " ", copy = "(c)", reg = "(R)",
+  trade = "TM", hellip = "...", mdash = "-", ndash = "-", lsquo = "'", rsquo = "'", ldquo = '"',
+  rdquo = '"', bull = "\7", middot = "\183", laquo = "\171", raquo = "\187", times = "x",
+  deg = "\176", euro = "EUR", pound = "\163", larr = "<-", rarr = "->", uarr = "^", darr = "v",
+}
+
+-- A Unicode code point as something the ComputerCraft font can show.
+local WIDE = {
+  [8216] = "'", [8217] = "'", [8218] = ",", [8220] = '"', [8221] = '"', [8211] = "-", [8212] = "-",
+  [8226] = "\7", [8230] = "...", [8364] = "EUR", [8482] = "TM", [8592] = "<-", [8594] = "->",
+  [8593] = "^", [8595] = "v", [9654] = "\16", [9664] = "\17", [10003] = "v", [10007] = "x",
+  [160] = " ", [8203] = "", [65279] = "",
+}
+local function cpChar(cp)
+  if cp < 32 then return " " end
+  if cp < 127 then return string.char(cp) end
+  if cp < 256 then return string.char(cp) end
+  return WIDE[cp] or "?"
+end
+
+local function decodeUTF8(s)
+  return (s:gsub("[\192-\247][\128-\191]+", function(seq)
+    local c = seq:byte(1)
+    local n = c >= 240 and 4 or c >= 224 and 3 or 2
+    if #seq < n then return "?" end
+    local cp = c % (2 ^ (7 - n))
+    for i = 2, n do cp = cp * 64 + seq:byte(i) % 64 end
+    return cpChar(cp) .. seq:sub(n + 1)
+  end))
+end
+
+function html.entities(s)
+  return (s:gsub("&(#?[%w]+);?", function(e)
+    if e:sub(1, 1) == "#" then
+      local n = e:sub(2, 2):lower() == "x" and tonumber(e:sub(3), 16) or tonumber(e:sub(2))
+      if n then return cpChar(n) end
+      return "&" .. e
+    end
+    return NAMED[e:lower()] or ("&" .. e)
+  end))
+end
+
+-- Layout ----------------------------------------------------------------------
+
+local SKIP = { script = true, style = true, head = true, noscript = true, svg = true, template = true,
+  iframe = true, canvas = true, select = true, textarea = true, object = true, video = true, audio = true }
+local BLOCK = { p = 1, div = 0, section = 0, article = 0, main = 0, header = 0, footer = 0, nav = 0,
+  aside = 0, form = 0, ul = 1, ol = 1, dl = 1, table = 1, tr = 0, blockquote = 1, figure = 1,
+  figcaption = 0, details = 0, summary = 0, dt = 0, dd = 0, center = 0, address = 1, fieldset = 1 }
+local VOID = { br = true, hr = true, img = true, input = true, meta = true, link = true, wbr = true,
+  source = true, area = true, base = true, col = true, embed = true, param = true, track = true }
+
+-- colours: theme roles passed in so pages match the HollowOS palette
+-- returns doc = { title = ..., lines = { { runs = { {text, fg, link} } , indent } }, links = { url, ... } }
+function html.render(src, baseURL, width, theme, yield)
+  local doc = { title = nil, lines = {}, links = {}, base = baseURL }
+  local line, lineLen = {}, 0
+  local indent = 0
+  local skip, pre, bold, ital, heading = 0, 0, 0, 0, 0
+  local link = nil
+  local listStack = {}
+  local pendingSpace = false
+  local blankWanted = false
+  local tokens = 0
+
+  local function pushLine()
+    doc.lines[#doc.lines + 1] = { runs = line, indent = indent }
+    line, lineLen = {}, 0
+    pendingSpace = false
+  end
+  local function lineEmpty() return lineLen == 0 end
+  local function breakLine()
+    if not lineEmpty() then pushLine() end
+    pendingSpace = false
+  end
+  local function blankLine()
+    breakLine()
+    local last = doc.lines[#doc.lines]
+    if last and #last.runs > 0 then doc.lines[#doc.lines + 1] = { runs = {}, indent = 0 } end
+  end
+
+  local function style()
+    if link then return theme.link, link end
+    if heading > 0 then return theme.heading end
+    if bold > 0 then return theme.strong end
+    if ital > 0 then return theme.em end
+    if pre > 0 then return theme.code end
+    return theme.text
+  end
+
+  local avail = function() return width - indent end
+
+  local function addRun(text, fg, lnk)
+    local last = line[#line]
+    if last and last.fg == fg and last.link == lnk then last.text = last.text .. text
+    else line[#line + 1] = { text = text, fg = fg, link = lnk } end
+    lineLen = lineLen + #text
+  end
+
+  local function addWord(word)
+    local fg, lnk = style()
+    local need = #word + ((pendingSpace and not lineEmpty()) and 1 or 0)
+    if lineLen + need > avail() and not lineEmpty() then pushLine() end
+    if pendingSpace and not lineEmpty() then addRun(" ", lnk and fg or theme.text, lnk) end
+    pendingSpace = false
+    while #word > avail() do
+      addRun(word:sub(1, avail() - lineLen), fg, lnk)
+      word = word:sub(avail() - lineLen + 1)
+      pushLine()
+    end
+    addRun(word, fg, lnk)
+  end
+
+  local function addText(t)
+    if skip > 0 then return end
+    t = decodeUTF8(html.entities(t))
+    if pre > 0 then
+      local first = true
+      for part in (t .. "\n"):gmatch("([^\n]*)\n") do
+        if not first then pushLine() end
+        first = false
+        part = part:gsub("\t", "    ")
+        local fg = style()
+        while #part > 0 do
+          local room = avail() - lineLen
+          if room <= 0 then pushLine(); room = avail() end
+          addRun(part:sub(1, room), fg, link)
+          part = part:sub(room + 1)
+        end
+      end
+      return
+    end
+    if t:match("^%s") then pendingSpace = true end
+    for word in t:gmatch("%S+") do
+      addWord(word)
+      pendingSpace = true
+    end
+    if not t:match("%s$") then pendingSpace = false end
+  end
+
+  local function attr(tag, name)
+    return tag:match(name .. '%s*=%s*"([^"]*)"') or tag:match(name .. "%s*=%s*'([^']*)'")
+      or tag:match(name .. "%s*=%s*([^%s>\"']+)")
+  end
+
+  local pos, n = 1, #src
+  local titleText = nil
+  while pos <= n do
+    tokens = tokens + 1
+    if yield and tokens % 1500 == 0 then yield() end
+    local lt = src:find("<", pos, true)
+    if not lt then addText(src:sub(pos)); break end
+    if lt > pos then addText(src:sub(pos, lt - 1)) end
+    if src:sub(lt, lt + 3) == "<!--" then
+      local e = src:find("-->", lt + 4, true)
+      pos = e and e + 3 or n + 1
+    elseif src:sub(lt + 1, lt + 1) == "!" or src:sub(lt + 1, lt + 1) == "?" then
+      local e = src:find(">", lt, true)
+      pos = e and e + 1 or n + 1
+    else
+      -- find the end of the tag, stepping over quoted attribute values
+      local i, q = lt + 1, nil
+      while i <= n do
+        local c = src:sub(i, i)
+        if q then if c == q then q = nil end
+        elseif c == '"' or c == "'" then q = c
+        elseif c == ">" then break end
+        i = i + 1
+      end
+      local tag = src:sub(lt + 1, i - 1)
+      pos = i + 1
+      local closing = tag:sub(1, 1) == "/"
+      local name = (closing and tag:sub(2) or tag):match("^%s*([%w%-]+)")
+      if not name then
+        addText("<")
+        pos = lt + 1
+      else
+        name = name:lower()
+        if not closing and (name == "script" or name == "style" or name == "title" or name == "textarea") then
+          -- raw text: jump straight to the closing tag
+          local e1, e2 = src:lower():find("</" .. name .. "%s*>", pos)
+          local body = e1 and src:sub(pos, e1 - 1) or ""
+          pos = e2 and e2 + 1 or n + 1
+          if name == "title" and not titleText then titleText = decodeUTF8(html.entities(body)):gsub("%s+", " ") end
+        elseif SKIP[name] then
+          if closing then skip = math.max(0, skip - 1) elseif not tag:match("/%s*$") then skip = skip + 1 end
+        elseif skip == 0 then
+          if name == "br" then
+            if lineEmpty() then doc.lines[#doc.lines + 1] = { runs = {}, indent = indent } else pushLine() end
+          elseif name == "hr" then
+            breakLine()
+            line[1] = { text = string.rep("\140", avail()), fg = theme.rule }
+            lineLen = avail()
+            pushLine()
+          elseif name:match("^h[1-6]$") then
+            if closing then heading = math.max(0, heading - 1); blankLine()
+            else blankLine(); heading = heading + 1
+              if name == "h1" or name == "h2" then addRun(name == "h1" and "\4 " or "\7 ", theme.heading) end
+            end
+          elseif name == "a" then
+            if closing then link = nil
+            else
+              local href = attr(tag, "href")
+              if href then
+                local url = html.resolve(baseURL, html.entities(href))
+                -- DuckDuckGo wraps results in a redirect: go straight to the real page
+                if url and url:find("duckduckgo.com/l/", 1, true) then
+                  local real = url:match("[?&]uddg=([^&]+)")
+                  if real then url = html.urldecode(real) end
+                end
+                if url then
+                  doc.links[#doc.links + 1] = url
+                  link = #doc.links
+                end
+              end
+            end
+          elseif name == "b" or name == "strong" then bold = math.max(0, bold + (closing and -1 or 1))
+          elseif name == "i" or name == "em" or name == "cite" or name == "q" then ital = math.max(0, ital + (closing and -1 or 1))
+          elseif name == "pre" then
+            breakLine()
+            pre = math.max(0, pre + (closing and -1 or 1))
+            if closing then blankLine() end
+          elseif name == "code" or name == "kbd" or name == "samp" or name == "tt" then
+            -- inline code: just a colour
+            if pre == 0 then ital = math.max(0, ital + (closing and -1 or 1)) end
+          elseif name == "li" then
+            if not closing then
+              breakLine()
+              local top = listStack[#listStack]
+              if top and top.ordered then
+                top.n = top.n + 1
+                addRun(top.n .. ". ", theme.bullet)
+              else
+                addRun("\7 ", theme.bullet)
+              end
+              pendingSpace = false
+            end
+          elseif name == "ul" or name == "ol" then
+            if closing then
+              breakLine() -- finish the last item while it still has the list's indent
+              table.remove(listStack)
+              indent = math.max(0, indent - 2)
+              if #listStack == 0 then blankLine() end
+            else
+              if #listStack == 0 then blankLine() else breakLine() end
+              listStack[#listStack + 1] = { ordered = name == "ol", n = tonumber(attr(tag, "start") or "") and tonumber(attr(tag, "start")) - 1 or 0 }
+              indent = math.min(indent + 2, math.floor(width / 3))
+            end
+          elseif name == "td" or name == "th" then
+            if not closing and not lineEmpty() then addRun("  ", theme.text) end
+            if name == "th" then bold = math.max(0, bold + (closing and -1 or 1)) end
+          elseif name == "img" then
+            local alt = attr(tag, "alt")
+            if alt and alt ~= "" then addWord("[" .. decodeUTF8(html.entities(alt)) .. "]") end
+          elseif name == "input" then
+            local ty = (attr(tag, "type") or "text"):lower()
+            local v = attr(tag, "value") or attr(tag, "placeholder")
+            if (ty == "submit" or ty == "button") and v then addWord("[" .. v .. "]") end
+          elseif name == "button" then
+            addRun(closing and "]" or "[", theme.rule)
+          elseif BLOCK[name] then
+            if BLOCK[name] == 1 then blankLine() else breakLine() end
+          end
+        end
+      end
+    end
+  end
+  breakLine()
+  -- trim blank lines at the ends
+  while doc.lines[1] and #doc.lines[1].runs == 0 do table.remove(doc.lines, 1) end
+  while doc.lines[#doc.lines] and #doc.lines[#doc.lines].runs == 0 do table.remove(doc.lines) end
+  doc.title = titleText and titleText:gsub("^%s+", ""):gsub("%s+$", "") or nil
+  return doc
+end
+
+-- Plain text (and Lua files, markdown, JSON...) shown as-is, wrapped.
+function html.renderText(src, width, theme)
+  local doc = { lines = {}, links = {} }
+  src = decodeUTF8(src):gsub("\r\n", "\n"):gsub("\t", "    ")
+  for l in (src .. "\n"):gmatch("([^\n]*)\n") do
+    repeat
+      doc.lines[#doc.lines + 1] = { runs = { { text = l:sub(1, width), fg = theme.code } }, indent = 0 }
+      l = l:sub(width + 1)
+    until #l == 0
+  end
+  return doc
+end
+
+return html
+]] },
+  { path = "hollow/lib/maprender.lua", data = [[
+-- HollowOS map drawing, shared by the Map app and the map monitor board.
+-- Top-down, north up. A character cell is taller than it is wide, so a row covers 1.5x the
+-- blocks a column does, which keeps distances looking right.
+
+local M = {}
+M.SCALES = { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024 }
+local ROW = 1.5
+
+local PLAYER_COLOURS = { colors.lime, colors.orange, colors.pink, colors.cyan, colors.yellow, colors.red, colors.magenta, colors.green }
+
+function M.playerColour(name)
+  local h = 0
+  for i = 1, #name do h = (h * 31 + name:byte(i)) % 1000003 end
+  return PLAYER_COLOURS[h % #PLAYER_COLOURS + 1]
+end
+
+-- The scale and centre that fit every marker (in `dim`) in a w x h area.
+function M.fit(markers, w, h, dim)
+  local minx, maxx, minz, maxz
+  for _, m in ipairs(markers) do
+    if not dim or not m.dim or m.dim == dim then
+      minx = math.min(minx or m.x, m.x); maxx = math.max(maxx or m.x, m.x)
+      minz = math.min(minz or m.z, m.z); maxz = math.max(maxz or m.z, m.z)
+    end
+  end
+  if not minx then return 0, 0, 4 end
+  local cx, cz = (minx + maxx) / 2, (minz + maxz) / 2
+  for _, s in ipairs(M.SCALES) do
+    if (maxx - minx) / s <= w - 4 and (maxz - minz) / (s * ROW) <= h - 2 then return cx, cz, s end
+  end
+  return cx, cz, M.SCALES[#M.SCALES]
+end
+
+local function glyph(m)
+  if m.kind == "me" then return "@", colors.white
+  elseif m.kind == "player" then return m.name:sub(1, 1):upper(), M.playerColour(m.name)
+  elseif m.kind == "waypoint" then return "\4", m.colour or colors.yellow
+  elseif m.kind == "pocket" then return "\7", colors.lightBlue
+  else return "\7", colors.cyan end
+end
+M.glyph = glyph
+
+-- Draws the map into the rectangle x0, y0, w, h of the current terminal.
+-- view = { cx, cz, scale, dim, labels, selected }. Returns the drawn markers with screen positions.
+function M.draw(ui, theme, x0, y0, w, h, view, markers)
+  local s = view.scale
+  ui.fill(x0, y0, w, h, theme.bg)
+
+  -- grid: chunk lines, or bigger steps when zoomed out
+  local step = 16
+  while step / s < 4 do step = step * 2 end
+  local left = view.cx - (w / 2) * s
+  local top = view.cz - (h / 2) * s * ROW
+  -- a dot where grid lines cross: enough to judge distance without clutter
+  local cols, rows = {}, {}
+  for col = 0, w - 1 do
+    local wx = left + col * s
+    if math.floor(wx / step) ~= math.floor((wx + s) / step) then cols[#cols + 1] = col end
+  end
+  for row = 0, h - 1 do
+    local wz = top + row * s * ROW
+    if math.floor(wz / step) ~= math.floor((wz + s * ROW) / step) then rows[#rows + 1] = row end
+  end
+  for _, row in ipairs(rows) do
+    for _, col in ipairs(cols) do ui.text(x0 + col, y0 + row, "+", theme.panel, theme.bg) end
+  end
+
+  -- markers: waypoints first, then computers, players, me on top
+  local order = { waypoint = 1, computer = 2, pocket = 2, player = 3, me = 4 }
+  local list = {}
+  for _, m in ipairs(markers) do
+    if not view.dim or not m.dim or m.dim == view.dim then list[#list + 1] = m end
+  end
+  table.sort(list, function(a, b) return (order[a.kind] or 0) < (order[b.kind] or 0) end)
+  local drawn = {}
+  for _, m in ipairs(list) do
+    local sx = math.floor((m.x - left) / s)
+    local sy = math.floor((m.z - top) / (s * ROW))
+    local g, col = glyph(m)
+    local off = false
+    if sx < 0 then sx, g, off = 0, "\27", true elseif sx > w - 1 then sx, g, off = w - 1, "\26", true end
+    if sy < 0 then sy, g, off = 0, "\24", true elseif sy > h - 1 then sy, g, off = h - 1, "\25", true end
+    local sel = view.selected and view.selected == m.name
+    ui.text(x0 + sx, y0 + sy, g, sel and theme.bg or col, sel and col or theme.bg)
+    if view.labels and not off then
+      local label = m.name
+      if sx + 2 + #label <= w then ui.text(x0 + sx + 2, y0 + sy, label, col, theme.bg)
+      elseif sx - 1 - #label >= 0 then ui.text(x0 + sx - #label - 1, y0 + sy, label, col, theme.bg) end
+    end
+    drawn[#drawn + 1] = { x = x0 + sx, y = y0 + sy, marker = m, off = off }
+  end
+
+  -- north arrow and scale
+  ui.text(x0 + w - 2, y0, "\24N", theme.dim, theme.bg)
+  local scaleTxt = step .. " blocks"
+  if #scaleTxt + 4 < w then ui.text(x0 + w - #scaleTxt - 3, y0 + h - 1, ". " .. scaleTxt, theme.dim, theme.bg) end
+  return drawn
+end
+
+-- The world position at a screen cell.
+function M.toWorld(view, x0, y0, w, h, sx, sy)
+  local s = view.scale
+  local left = view.cx - (w / 2) * s
+  local top = view.cz - (h / 2) * s * ROW
+  return math.floor(left + (sx - x0 + 0.5) * s), math.floor(top + (sy - y0 + 0.5) * s * ROW)
+end
+
+return M
+]] },
+  { path = "hollow/lib/sha256.lua", data = [[
+-- Pure-Lua SHA-256 (uses CC: Tweaked's bit32). Used to store passwords as salted hashes.
+
+local band, bxor, bnot = bit32.band, bit32.bxor, bit32.bnot
+local rrot, rshift = bit32.rrotate, bit32.rshift
+local MOD = 4294967296
+
+local K = {
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+}
+
+local function pad(msg)
+  local len = #msg
+  local zeros = (64 - (len + 9) % 64) % 64
+  local bits = len * 8
+  local tail = {}
+  for i = 7, 0, -1 do tail[#tail + 1] = string.char(math.floor(bits / 2 ^ (8 * i)) % 256) end
+  return msg .. "\128" .. string.rep("\0", zeros) .. table.concat(tail)
+end
+
+local function sha256(msg)
+  msg = pad(msg)
+  local h0, h1, h2, h3 = 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a
+  local h4, h5, h6, h7 = 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+  local w = {}
+  for chunk = 1, #msg, 64 do
+    for i = 0, 15 do
+      local a, b, c, d = msg:byte(chunk + i * 4, chunk + i * 4 + 3)
+      w[i + 1] = ((a * 256 + b) * 256 + c) * 256 + d
+    end
+    for j = 17, 64 do
+      local x, y = w[j - 15], w[j - 2]
+      local s0 = bxor(rrot(x, 7), rrot(x, 18), rshift(x, 3))
+      local s1 = bxor(rrot(y, 17), rrot(y, 19), rshift(y, 10))
+      w[j] = (w[j - 16] + s0 + w[j - 7] + s1) % MOD
+    end
+    local a, b, c, d, e, f, g, h = h0, h1, h2, h3, h4, h5, h6, h7
+    for j = 1, 64 do
+      local S1 = bxor(rrot(e, 6), rrot(e, 11), rrot(e, 25))
+      local ch = bxor(band(e, f), band(bnot(e), g))
+      local t1 = (h + S1 + ch + K[j] + w[j]) % MOD
+      local S0 = bxor(rrot(a, 2), rrot(a, 13), rrot(a, 22))
+      local maj = bxor(band(a, b), band(a, c), band(b, c))
+      local t2 = (S0 + maj) % MOD
+      h, g, f, e, d, c, b, a = g, f, e, (d + t1) % MOD, c, b, a, (t1 + t2) % MOD
+    end
+    h0, h1, h2, h3 = (h0 + a) % MOD, (h1 + b) % MOD, (h2 + c) % MOD, (h3 + d) % MOD
+    h4, h5, h6, h7 = (h4 + e) % MOD, (h5 + f) % MOD, (h6 + g) % MOD, (h7 + h) % MOD
+  end
+  return string.format("%08x%08x%08x%08x%08x%08x%08x%08x", h0, h1, h2, h3, h4, h5, h6, h7)
+end
+
+return sha256
+]] },
+  { path = "hollow/lib/theme.lua", data = [[
+-- HollowOS theme: the Darkmoon Hollow palette.
+-- CC: Tweaked lets us remap all 16 terminal colours to any RGB value, so the
+-- colour names below are just slots; the hex values are the real brand colours.
+
+local theme = {}
+
+theme.palette = {
+  [colors.black]     = 0x16142B, -- hollow-900   deepest background
+  [colors.gray]      = 0x2A2650, -- hollow-750   panels, cards
+  [colors.blue]      = 0x3F257C, -- moonfire-900 top bar, headers
+  [colors.purple]    = 0x8656F3, -- moonfire-500 primary accent
+  [colors.magenta]   = 0xC93FB8, -- logo magenta alt accent
+  [colors.lightBlue] = 0xBFD3FF, -- moonlight    secondary accent, the moon
+  [colors.white]     = 0xF3F1FA, -- hollow-50    main text
+  [colors.lightGray] = 0x9D97BB, -- hollow-300   dim text
+  [colors.pink]      = 0xF0A6DC,
+  [colors.cyan]      = 0x6FC9DB,
+  [colors.green]     = 0x5CCB8A,
+  [colors.lime]      = 0x9BE36A,
+  [colors.yellow]    = 0xF4D35E,
+  [colors.orange]    = 0xF39A4C,
+  [colors.red]       = 0xEF5B6B,
+  [colors.brown]     = 0x8A6A4F,
+}
+
+-- Roles used by the UI
+theme.bg      = colors.black
+theme.panel   = colors.gray
+theme.bar     = colors.blue
+theme.text    = colors.white
+theme.dim     = colors.lightGray
+theme.moon    = colors.lightBlue
+theme.ok      = colors.green
+theme.warn    = colors.orange
+theme.err     = colors.red
+theme.accent  = colors.purple
+theme.onAccent = colors.white
+
+theme.accents = {
+  { id = "moonfire",  label = "Moonfire",  color = colors.purple,    on = colors.white },
+  { id = "magenta",   label = "Magenta",   color = colors.magenta,   on = colors.white },
+  { id = "moonlight", label = "Moonlight", color = colors.lightBlue, on = colors.black },
+}
+
+function theme.setAccent(id)
+  for _, a in ipairs(theme.accents) do
+    if a.id == id then
+      theme.accent, theme.onAccent, theme.accentId = a.color, a.on, a.id
+      return true
+    end
+  end
+  theme.accent, theme.onAccent, theme.accentId = colors.purple, colors.white, "moonfire"
+  return false
+end
+
+function theme.apply(t)
+  t = t or term.native()
+  for c, hex in pairs(theme.palette) do t.setPaletteColour(c, hex) end
+end
+
+function theme.reset(t)
+  t = t or term.native()
+  for i = 0, 15 do
+    local c = 2 ^ i
+    t.setPaletteColour(c, term.nativePaletteColour(c))
+  end
+end
+
+theme.setAccent("moonfire")
+return theme
+]] },
+  { path = "hollow/lib/ui.lua", data = [[
+-- HollowOS UI toolkit. Every function draws on the *current* terminal, so apps
+-- running inside their own window get correctly clipped output.
+
+local ui = {}
+local theme
+
+function ui.init(t) theme = t end
+
+function ui.size() return term.getSize() end
+
+function ui.fill(x, y, w, h, bg)
+  if w <= 0 or h <= 0 then return end
+  term.setBackgroundColor(bg)
+  local s = string.rep(" ", w)
+  for i = 0, h - 1 do
+    term.setCursorPos(x, y + i)
+    term.write(s)
+  end
+end
+
+function ui.text(x, y, s, fg, bg)
+  if bg then term.setBackgroundColor(bg) end
+  if fg then term.setTextColor(fg) end
+  term.setCursorPos(x, y)
+  term.write(s)
+end
+
+function ui.center(y, s, fg, bg, x0, w0)
+  local w = w0 or (term.getSize())
+  x0 = x0 or 1
+  ui.text(x0 + math.max(0, math.floor((w - #s) / 2)), y, s, fg, bg)
+end
+
+function ui.clear(bg)
+  term.setBackgroundColor(bg or theme.bg)
+  term.setTextColor(theme.text)
+  term.clear()
+  term.setCursorPos(1, 1)
+end
+
+function ui.trunc(s, n)
+  s = tostring(s)
+  if n <= 0 then return "" end
+  if #s <= n then return s end
+  if n <= 2 then return s:sub(1, n) end
+  return s:sub(1, n - 1) .. "\187"
+end
+
+function ui.pad(s, n) s = ui.trunc(s, n); return s .. string.rep(" ", n - #s) end
+
+function ui.wrap(s, width)
+  local lines = {}
+  for para in (s .. "\n"):gmatch("(.-)\n") do
+    local line = ""
+    for word in para:gmatch("%S+") do
+      while #word > width do
+        if #line > 0 then lines[#lines + 1] = line; line = "" end
+        lines[#lines + 1] = word:sub(1, width)
+        word = word:sub(width + 1)
+      end
+      if #line == 0 then line = word
+      elseif #line + 1 + #word <= width then line = line .. " " .. word
+      else lines[#lines + 1] = line; line = word end
+    end
+    lines[#lines + 1] = line
+  end
+  return lines
+end
+
+function ui.formatBytes(n)
+  if not n then return "?" end
+  if n < 1024 then return n .. "B" end
+  if n < 1024 * 1024 then return string.format("%.1fK", n / 1024) end
+  return string.format("%.1fM", n / 1024 / 1024)
+end
+
+function ui.formatDuration(sec)
+  sec = math.floor(sec)
+  local h, m, s = math.floor(sec / 3600), math.floor(sec / 60) % 60, sec % 60
+  if h > 0 then return string.format("%dh %02dm", h, m) end
+  return string.format("%dm %02ds", m, s)
+end
+
+-- Buttons -------------------------------------------------------------------
+
+function ui.button(x, y, label, bg, fg)
+  local s = " " .. label .. " "
+  ui.text(x, y, s, fg or theme.onAccent, bg or theme.accent)
+  return { x = x, y = y, w = #s, h = 1, label = label }
+end
+
+function ui.hit(r, x, y)
+  return r and x >= r.x and x < r.x + r.w and y >= r.y and y < r.y + (r.h or 1)
+end
+
+-- Lays out buttons left to right; buttons that would overflow are skipped.
+-- items = { {id=, label=, bg=, fg=}, ... }  returns { id = rect }
+function ui.buttonRow(x, y, items, maxX)
+  maxX = maxX or (term.getSize())
+  local rects = {}
+  for _, it in ipairs(items) do
+    local w = #it.label + 2
+    if x + w - 1 > maxX then break end
+    local r = ui.button(x, y, it.label, it.bg, it.fg)
+    r.id = it.id
+    rects[it.id] = r
+    x = x + w + 1
+  end
+  return rects
+end
+
+function ui.hitAny(rects, x, y)
+  for id, r in pairs(rects) do
+    if ui.hit(r, x, y) then return id end
+  end
+end
+
+-- App header ----------------------------------------------------------------
+
+function ui.header(title, sub)
+  local w = term.getSize()
+  ui.fill(1, 1, w, 1, theme.panel)
+  ui.text(1, 1, " ", nil, theme.accent)
+  ui.text(3, 1, ui.trunc(title, w - 3), theme.text, theme.panel)
+  if sub and #sub > 0 then
+    local room = w - (#title + 5)
+    if room > 3 then
+      local s = ui.trunc(sub, room)
+      ui.text(w - #s, 1, s, theme.dim, theme.panel)
+    end
+  end
+end
+
+-- Text input ----------------------------------------------------------------
+-- Returns the text on Enter. On a mouse click it returns nil plus a table
+-- { buf, button, x, y } so the caller can handle buttons and resume input.
+function ui.input(x, y, w, opts)
+  opts = opts or {}
+  local buf = opts.default or ""
+  local fg, bg = opts.fg or theme.text, opts.bg or theme.panel
+  local pull = opts.raw and os.pullEventRaw or os.pullEvent
+  local function draw()
+    local shown = opts.mask and string.rep(opts.mask, #buf) or buf
+    if #shown > w - 1 then shown = shown:sub(#shown - (w - 2)) end
+    term.setBackgroundColor(bg)
+    term.setTextColor(fg)
+    term.setCursorPos(x, y)
+    term.write(shown .. string.rep(" ", w - #shown))
+    term.setCursorPos(x + #shown, y)
+    term.setCursorBlink(true)
+  end
+  draw()
+  while true do
+    local e, a, b, c = pull()
+    if e == "char" or e == "paste" then
+      if not opts.max or #buf + #a <= opts.max then buf = buf .. a end
+      draw()
+    elseif e == "key" then
+      if a == keys.backspace then buf = buf:sub(1, -2); draw()
+      elseif a == keys.enter or a == keys.numPadEnter then
+        term.setCursorBlink(false)
+        return buf
+      end
+    elseif e == "mouse_click" then
+      term.setCursorBlink(false)
+      return nil, { buf = buf, button = a, x = b, y = c }
+    elseif e == "term_resize" then
+      draw()
+    end
+  end
+end
+
+-- Dialogs -------------------------------------------------------------------
+
+local function box(title, lines, height)
+  local w, h = term.getSize()
+  local bw = math.min(w - 2, math.max(24, #title + 6))
+  for _, l in ipairs(lines) do bw = math.min(w - 2, math.max(bw, #l + 4)) end
+  local bh = height or (#lines + 4)
+  local bx = math.floor((w - bw) / 2) + 1
+  local by = math.max(1, math.floor((h - bh) / 2) + 1)
+  ui.fill(bx, by, bw, bh, theme.panel)
+  ui.fill(bx, by, bw, 1, theme.bar)
+  ui.text(bx, by, " ", nil, theme.accent)
+  ui.text(bx + 2, by, ui.trunc(title, bw - 3), theme.text, theme.bar)
+  for i, l in ipairs(lines) do ui.text(bx + 2, by + 1 + i, l, theme.text, theme.panel) end
+  return bx, by, bw, bh
+end
+
+function ui.alert(title, msg)
+  local w = term.getSize()
+  local lines = ui.wrap(msg or "", math.min(w - 6, 40))
+  local bx, by, bw, bh = box(title, lines, #lines + 5)
+  local ok = ui.button(bx + bw - 7, by + bh - 2, "OK")
+  while true do
+    local e, a, x, y = os.pullEvent()
+    if e == "mouse_click" and ui.hit(ok, x, y) then return end
+    if e == "key" and (a == keys.enter or a == keys.space) then return end
+  end
+end
+
+function ui.confirm(title, msg, yesLabel, danger)
+  local w = term.getSize()
+  local lines = ui.wrap(msg or "", math.min(w - 6, 40))
+  local bx, by, bw, bh = box(title, lines, #lines + 5)
+  yesLabel = yesLabel or "Yes"
+  local no = ui.button(bx + bw - 6 - #yesLabel - 6, by + bh - 2, "No", theme.bg, theme.text)
+  local yes = ui.button(bx + bw - 3 - #yesLabel, by + bh - 2, yesLabel, danger and theme.err or theme.accent, theme.onAccent)
+  while true do
+    local e, a, x, y = os.pullEvent()
+    if e == "mouse_click" then
+      if ui.hit(yes, x, y) then return true end
+      if ui.hit(no, x, y) then return false end
+    elseif e == "key" then
+      if a == keys.enter or a == keys.y then return true end
+      if a == keys.n or a == keys.backspace then return false end
+    end
+  end
+end
+
+-- Returns the entered string, or nil if cancelled.
+function ui.prompt(title, msg, default, mask)
+  local w = term.getSize()
+  local lines = msg and ui.wrap(msg, math.min(w - 6, 40)) or {}
+  local bx, by, bw, bh = box(title, lines, #lines + 7)
+  local fy = by + #lines + 3
+  ui.fill(bx + 2, fy, bw - 4, 1, theme.bg)
+  local cancel = ui.button(bx + bw - 16, by + bh - 2, "Cancel", theme.bg, theme.text)
+  local ok = ui.button(bx + bw - 6, by + bh - 2, "OK")
+  local buf = default or ""
+  while true do
+    local v, click = ui.input(bx + 2, fy, bw - 4, { default = buf, mask = mask, bg = theme.bg })
+    if v then return v end
+    buf = click.buf
+    if ui.hit(ok, click.x, click.y) then return buf end
+    if ui.hit(cancel, click.x, click.y) then return nil end
+  end
+end
+
+-- Pick one option from a list. Returns the index or nil.
+function ui.choose(title, options)
+  local w, h = term.getSize()
+  -- as wide as the longest option (up to the screen), as tall as fits; the rest scrolls
+  local wide = title
+  for _, o in ipairs(options) do if #o + 2 > #wide then wide = o .. "  " end end
+  local maxRows = math.max(1, h - 6)
+  local visible = math.min(#options, maxRows)
+  local scrolls = #options > visible
+  local bx, by, bw, bh = box(title, { wide }, visible + 5)
+  local top = 0
+  local rows, up, down
+  local function draw()
+    ui.fill(bx + 1, by + 1, bw - 2, bh - 2, theme.panel)
+    rows = {}
+    for i = 1, visible do
+      local idx = i + top
+      local o = options[idx]
+      if not o then break end
+      rows[#rows + 1] = { idx = idx, x = bx + 1, y = by + 1 + i, w = bw - 2, h = 1 }
+      ui.text(bx + 2, by + 1 + i, ui.pad(ui.trunc(o, bw - 4 - (scrolls and 2 or 0)), bw - 4 - (scrolls and 2 or 0)), theme.text, theme.panel)
+    end
+    up, down = nil, nil
+    if scrolls then
+      if top > 0 then
+        up = { x = bx + bw - 3, y = by + 2, w = 2, h = 1 }
+        ui.text(up.x, up.y, "\30", theme.onAccent, theme.accent)
+      end
+      if top + visible < #options then
+        down = { x = bx + bw - 3, y = by + 1 + visible, w = 2, h = 1 }
+        ui.text(down.x, down.y, "\31", theme.onAccent, theme.accent)
+      end
+      ui.text(bx + 2, by + bh - 2, (top + 1) .. "-" .. math.min(top + visible, #options) .. " of " .. #options, theme.dim, theme.panel)
+    end
+    return ui.button(bx + bw - 10, by + bh - 2, "Cancel", theme.bg, theme.text)
+  end
+  local cancel = draw()
+  while true do
+    local e, a, x, y = os.pullEvent()
+    if e == "mouse_click" then
+      if ui.hit(cancel, x, y) then return nil end
+      if up and ui.hit(up, x, y) then top = math.max(0, top - visible); cancel = draw()
+      elseif down and ui.hit(down, x, y) then top = math.min(#options - visible, top + visible); cancel = draw()
+      else
+        for _, r in ipairs(rows) do if ui.hit(r, x, y) then return r.idx end end
+      end
+    elseif e == "mouse_scroll" and scrolls then
+      top = math.max(0, math.min(#options - visible, top + a)); cancel = draw()
+    elseif e == "key" and a == keys.down and scrolls then
+      top = math.min(#options - visible, top + 1); cancel = draw()
+    elseif e == "key" and a == keys.up and scrolls then
+      top = math.max(0, top - 1); cancel = draw()
+    end
+  end
+end
+
+-- Art -----------------------------------------------------------------------
+
+-- Moon art: '#' = lit crescent, '.' = the moon's shadowed side.
+ui.moonSmall = {
+  " ##.. ",
+  "##....",
+  "##....",
+  " ##.. ",
+}
+ui.moonBig = {
+  "    ####    ",
+  "  ####....  ",
+  " ####...... ",
+  "#####.......",
+  " ####...... ",
+  "  ####....  ",
+  "    ####    ",
+}
+
+function ui.drawArt(x, y, art, color, shadow)
+  shadow = shadow or theme.panel
+  for i, row in ipairs(art) do
+    for j = 1, #row do
+      local c = row:sub(j, j)
+      if c == "#" then ui.text(x + j - 1, y + i - 1, " ", nil, color)
+      elseif c == "." then ui.text(x + j - 1, y + i - 1, " ", nil, shadow) end
+    end
+  end
+end
+
+return ui
+]] },
+  { path = "hollow/lib/wm.lua", data = [[
+-- HollowOS window manager: one full-screen window per app below a top bar,
+-- each app running in its own coroutine. Clicking a tab switches apps.
+-- Background services (Stargate link, security, monitor boards) run without a tab
+-- and keep running while the screen is locked.
+
+return function(env)
+  local theme, ui, allApps, hollow = env.theme, env.ui, env.apps, env.hollow
+  -- the apps the signed-in user may open (guests and users see fewer)
+  local function visibleApps()
+    local out = {}
+    for _, a in ipairs(allApps) do
+      if not hollow.canOpen or hollow.canOpen(a.id) then out[#out + 1] = a end
+    end
+    return out
+  end
+  local apps = allApps
+  local native = env.display or term.native()
+  local W, H = native.getSize()
+
+  local procs = {}     -- apps with tabs
+  local desktopPage, desktopPages, desktopNav = 1, 1, nil
+  local services = {}  -- background, no tab
+  local locker = nil   -- the lock screen while locked
+  local focused = nil  -- nil = desktop
+  local menu = nil
+  local tabRects, menuBtn, desktopTiles = {}, nil, {}
+  local updateBtn, noticeBtn = nil, nil
+  hollow.notices = hollow.notices or { list = {}, unread = 0 }
+  local toast, toastTimer
+  local clockTimer
+  local running = true
+  local nextPid = 1
+
+  local wm = {}
+
+  local INPUT = { mouse_click = true, mouse_up = true, mouse_drag = true, mouse_scroll = true,
+    char = true, key = true, key_up = true, paste = true, terminate = true }
+
+  -- Drawing ------------------------------------------------------------------
+
+  local function drawBar()
+    if locker then return end
+    local prev = term.redirect(native)
+    ui.fill(1, 1, W, 1, theme.bar)
+    local label = (W >= 30 and #procs < 3) and " \7 Hollow " or " \7 "
+    menuBtn = { x = 1, y = 1, w = #label, h = 1 }
+    if menu then ui.text(1, 1, label, theme.text, theme.panel)
+    else ui.text(1, 1, label, theme.onAccent, theme.accent) end
+
+    local right
+    updateBtn, noticeBtn = nil, nil
+    local updateReady = hollow.updater and hollow.updater.ready
+    if toast then right = " " .. toast .. " "
+    elseif updateReady then right = W >= 40 and " Restart to update " or " Update "
+    else
+      right = " " .. textutils.formatTime(os.time(), W < 40) .. " "
+      if hollow.security and hollow.security.locked then right = " LOCKDOWN" .. right end
+    end
+    right = ui.trunc(right, math.max(0, math.floor(W / 2)))
+    local rx = W - #right + 1
+    -- unread alerts: a badge just left of the clock (room is kept for it before the tabs)
+    local unread = hollow.notices.unread
+    local badge = (unread > 0 and not toast) and (" \4" .. (unread > 99 and "99+" or tostring(unread)) .. " ") or ""
+    local bx = rx - #badge
+
+    local x = menuBtn.w + 2
+    tabRects = {}
+    local n = #procs
+    if n > 0 then
+      local avail = bx - x - 1
+      -- each tab is " title x" plus a 1-cell gap = title + 4
+      local per = math.min(W >= 40 and 12 or 7, math.floor(avail / n) - 4)
+      local first, last = 1, n
+      if per < 3 then
+        -- not enough room for every tab: show a window that contains the focused one
+        per = 3
+        local fit = math.max(1, math.floor(avail / (per + 4)))
+        local fi = 1
+        for i, p in ipairs(procs) do if p == focused then fi = i end end
+        first = math.max(1, math.min(fi - math.floor(fit / 2), n - fit + 1))
+        last = math.min(n, first + fit - 1)
+      end
+      if first > 1 then ui.text(x - 1, 1, "\171", theme.moon, theme.bar) end
+      for i = first, last do
+        local p = procs[i]
+        local t = " " .. ui.trunc(p.title, per) .. " \215"
+        local isF = (p == focused)
+        ui.text(x, 1, t, isF and theme.text or theme.dim, isF and theme.panel or theme.bar)
+        if isF then ui.text(x, 1, " ", nil, theme.accent) end
+        tabRects[#tabRects + 1] = { x = x, y = 1, w = #t, h = 1, proc = p, closeX = x + #t - 1 }
+        x = x + #t + 1
+      end
+      if last < n then ui.text(math.min(x, bx - 1), 1, "\187", theme.moon, theme.bar) end
+    end
+    local alert = (not toast) and hollow.security and hollow.security.locked
+    if updateReady and not toast then
+      ui.text(rx, 1, right, theme.onAccent, theme.accent)
+      updateBtn = { x = rx, y = 1, w = #right, h = 1 }
+    else
+      ui.text(rx, 1, right, alert and theme.err or (toast and theme.moon or theme.text), theme.bar)
+    end
+    if #badge > 0 and bx > menuBtn.w + 1 then
+      ui.text(bx, 1, badge, colors.black, colors.yellow)
+      noticeBtn = { x = bx, y = 1, w = #badge, h = 1 }
+    end
+    term.redirect(prev)
+  end
+
+  -- deterministic star field
+  local stars = {}
+  do
+    local seed = 1337 + os.getComputerID()
+    local function rnd(n) seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n end
+    for i = 1, math.floor(W * H / 22) do
+      stars[i] = { x = rnd(W) + 1, y = rnd(H - 1) + 2, c = (rnd(5) == 0) and "+" or "." }
+    end
+  end
+
+  local function drawDesktop()
+    local apps = visibleApps()
+    local prev = term.redirect(native)
+    ui.fill(1, 2, W, H - 1, theme.bg)
+    for _, s in ipairs(stars) do
+      ui.text(s.x, s.y, s.c, (s.c == "+") and theme.moon or theme.panel, theme.bg)
+    end
+
+    desktopTiles = {}
+    -- tiles are 3 rows (2-row icon, then the name); try roomy layouts first, then tighter ones
+    local tileW, stepY = 10, 4
+    local function colsFor(width) return math.max(1, math.floor((width - 2) / (tileW + 1))) end
+    local function fits(width) return 3 + (math.ceil(#apps / colsFor(width)) - 1) * stepY + 2 <= H - 1 end
+    local layouts = { { 10, 5 }, { 10, 4 }, { 8, 4 }, { 10, 3 }, { 8, 3 } }
+    local chosen = false
+    for _, l in ipairs(layouts) do
+      tileW, stepY = l[1], l[2]
+      if fits(W) then chosen = true; break end
+    end
+    if not chosen then tileW, stepY = 10, 4 end -- too many for one screen: pages
+    local tileH = 4
+    -- the moon only shows when every tile still fits beside it
+    local showMoon = chosen and W >= 40 and H >= 14 and fits(W - 15)
+    if showMoon then ui.drawArt(W - 13, 3, ui.moonBig, theme.moon) end
+    local cols = colsFor(showMoon and (W - 15) or W)
+    local x0, y0 = 3, 3
+    local rowsFit = math.max(1, math.floor((H - 3 - y0) / stepY) + 1)
+    local perPage = chosen and #apps or cols * rowsFit
+    local pages = math.max(1, math.ceil(#apps / perPage))
+    desktopPage = math.max(1, math.min(desktopPage, pages))
+    desktopPages = pages
+    local first = (desktopPage - 1) * perPage
+    local pageApps = {}
+    for i = first + 1, math.min(#apps, first + perPage) do pageApps[#pageApps + 1] = apps[i] end
+    for i, app in ipairs(pageApps) do
+      local c = (i - 1) % cols
+      local r = math.floor((i - 1) / cols)
+      local x = x0 + c * (tileW + 1)
+      local y = y0 + r * stepY
+      if y + tileH - 2 <= H - 1 then
+        local ix = x + math.floor((tileW - 4) / 2)
+        ui.fill(x, y, tileW + 1, 3, theme.bg) -- no stars inside a tile
+        ui.fill(ix, y, 4, 2, app.bg)
+        ui.text(ix + 1, y, app.icon:sub(1, 2), app.fg, app.bg)
+        ui.center(y + 2, ui.trunc(app.name, tileW), theme.text, theme.bg, x, tileW)
+        desktopTiles[#desktopTiles + 1] = { x = x, y = y, w = tileW, h = 3, app = app }
+      end
+    end
+
+    local brand = "Darkmoon Hollow"
+    local name = hollow.user and hollow.user() or hollow.config.user
+    local who = name and ("signed in as " .. name) or ""
+    desktopNav = nil
+    local nav = pages > 1 and (" \17 " .. desktopPage .. "/" .. pages .. " \16 ") or ""
+    if W >= #brand + #who + #nav + 4 then
+      ui.text(2, H, brand, theme.dim, theme.bg)
+      ui.text(W - #who, H, who, theme.dim, theme.bg)
+    end
+    if #nav > 0 then
+      local nx = math.floor((W - #nav) / 2) + 1
+      ui.text(nx, H, nav, theme.onAccent, theme.accent)
+      desktopNav = { prev = { x = nx, y = H, w = 3, h = 1 }, next = { x = nx + #nav - 3, y = H, w = 3, h = 1 } }
+    end
+    term.redirect(prev)
+  end
+
+  local function drawMenu()
+    if not menu then return end
+    local prev = term.redirect(native)
+    ui.fill(menu.x, menu.y, menu.w, menu.h, theme.panel)
+    for _, it in ipairs(menu.items) do
+      if it.sep then
+        ui.text(it.x, it.y, string.rep("\140", it.w), theme.bg, theme.panel)
+      else
+        if it.app then ui.text(it.x + 1, it.y, " ", nil, it.app.bg) end
+        ui.text(it.x + 3, it.y, ui.trunc(it.label, it.w - 4), it.color or theme.text, theme.panel)
+      end
+    end
+    term.redirect(prev)
+  end
+
+  local function restoreCursor()
+    if locker then locker.win.restoreCursor()
+    elseif focused and not menu then focused.win.restoreCursor()
+    else native.setCursorBlink(false) end
+  end
+
+  function wm.redraw()
+    if locker then
+      for _, p in ipairs(procs) do p.win.setVisible(false) end
+      locker.win.setVisible(true)
+      locker.win.redraw()
+      locker.win.restoreCursor()
+      return
+    end
+    drawBar()
+    if focused then
+      for _, p in ipairs(procs) do if p ~= focused then p.win.setVisible(false) end end
+      focused.win.setVisible(true)
+      focused.win.redraw()
+    else
+      for _, p in ipairs(procs) do p.win.setVisible(false) end
+      drawDesktop()
+    end
+    drawMenu()
+    restoreCursor()
+  end
+
+  -- Processes ----------------------------------------------------------------
+
+  local function resume(p, ev)
+    if p.dead then return end
+    if p.filter ~= nil and p.filter ~= ev[1] and ev[1] ~= "terminate" then return end
+    local prev = term.redirect(p.win)
+    local ok, res = coroutine.resume(p.co, table.unpack(ev, 1, ev.n))
+    term.redirect(prev)
+    if not ok then
+      p.dead = true
+      p.err = res
+    elseif coroutine.status(p.co) == "dead" then
+      p.dead = true
+    else
+      p.filter = res
+    end
+  end
+
+  local function focus(p)
+    focused = p
+    wm.redraw()
+  end
+
+  local function reap()
+    local changed = false
+    for i = #procs, 1, -1 do
+      local p = procs[i]
+      if p.dead then
+        p.win.setVisible(false)
+        table.remove(procs, i)
+        if focused == p then focused = procs[math.min(i, #procs)] end
+        changed = true
+      end
+    end
+    for i = #services, 1, -1 do
+      local s = services[i]
+      if s.dead then
+        table.remove(services, i)
+        if s.err then
+          hollow.serviceErrors = hollow.serviceErrors or {}
+          hollow.serviceErrors[s.title] = tostring(s.err)
+          wm.notify(s.title .. " stopped")
+        end
+      end
+    end
+    if locker and locker.dead then
+      locker = nil
+      changed = true
+    end
+    if changed then wm.redraw() end
+  end
+
+  local function appEnv()
+    return setmetatable({ shell = env.shell, hollow = hollow }, { __index = _G })
+  end
+
+  function wm.launch(title, fn, ...)
+    local p = { pid = nextPid, title = title }
+    nextPid = nextPid + 1
+    p.win = window.create(native, 1, 2, W, H - 1, false)
+    p.win.setBackgroundColor(theme.bg)
+    p.win.setTextColor(theme.text)
+    p.win.clear()
+    p.co = coroutine.create(function(...)
+      local ok, err = pcall(fn, ...)
+      if not ok and err ~= "Terminated" then
+        term.setBackgroundColor(theme.bg)
+        term.setTextColor(theme.err)
+        print()
+        print(tostring(err))
+        term.setTextColor(theme.dim)
+        print("Press any key to close.")
+        os.pullEvent("key")
+      end
+    end)
+    procs[#procs + 1] = p
+    focused = p
+    wm.redraw()
+    resume(p, table.pack(...))
+    reap()
+    if not p.dead and focused == p then restoreCursor() end
+    return p.pid
+  end
+
+  function wm.launchFile(title, path, ...)
+    return wm.launch(title, function(...)
+      local fn, err = loadfile(path, nil, appEnv())
+      if not fn then error(err, 0) end
+      return fn(...)
+    end, ...)
+  end
+
+  -- A background service: no tab, never focused, gets every non-input event.
+  function wm.service(title, path)
+    local s = { title = title, service = true }
+    s.win = window.create(native, 1, 1, W, H, false)
+    s.co = coroutine.create(function()
+      local fn, err = loadfile(path, nil, appEnv())
+      if not fn then error(err, 0) end
+      return fn()
+    end)
+    services[#services + 1] = s
+    resume(s, { n = 0 })
+    reap()
+  end
+
+  -- Shows the lock screen. fn draws it and returns once the user has unlocked.
+  -- Apps and services keep running behind it.
+  function wm.lock(fn)
+    if locker then return end
+    menu = nil
+    locker = { title = "lock" }
+    locker.win = window.create(native, 1, 1, W, H, true)
+    locker.co = coroutine.create(fn)
+    wm.redraw()
+    resume(locker, { n = 0 })
+    reap()
+  end
+
+  function wm.isLocked() return locker ~= nil end
+
+  function wm.openApp(id, ...)
+    for _, a in ipairs(apps) do
+      if a.id == id then
+        if hollow.canOpen and not hollow.canOpen(id) then
+          wm.notify(a.name .. " needs an admin account", 4)
+          return
+        end
+        return wm.launchFile(a.name, a.path, ...)
+      end
+    end
+  end
+
+  function wm.processes()
+    local list = {}
+    for _, p in ipairs(procs) do list[#list + 1] = { pid = p.pid, title = p.title, focused = (p == focused) } end
+    return list
+  end
+
+  function wm.services()
+    local list = {}
+    for _, s in ipairs(services) do list[#list + 1] = s.title end
+    return list
+  end
+
+  function wm.kill(pid)
+    for _, p in ipairs(procs) do if p.pid == pid then p.dead = true end end
+    reap()
+  end
+
+  function wm.setTitle(title)
+    for _, p in ipairs(procs) do
+      if coroutine.running() == p.co then p.title = title end
+    end
+    drawBar()
+  end
+
+  function wm.notify(msg, seconds)
+    -- everything goes in the list; alerts (shown 4 seconds or longer) also count as unread
+    local n = hollow.notices
+    local important = (seconds or 3) >= 4
+    table.insert(n.list, 1, { text = msg, day = os.day(), time = textutils.formatTime(os.time(), false), important = important })
+    while #n.list > 100 do table.remove(n.list) end
+    if important then n.unread = n.unread + 1 end
+    os.queueEvent("hollow_notices")
+    toast = msg
+    toastTimer = os.startTimer(seconds or 3)
+    drawBar()
+    restoreCursor()
+  end
+
+  function wm.stop() running = false end
+
+  -- Menu ---------------------------------------------------------------------
+
+  local menuFilter = ""
+  local function openMenu()
+    local appItems, actions = {}, {}
+    local q = menuFilter:lower()
+    for _, a in ipairs(visibleApps()) do
+      if q == "" or a.name:lower():find(q, 1, true) or a.id:find(q, 1, true) then
+        appItems[#appItems + 1] = { label = a.name, app = a }
+      end
+    end
+    if q == "" then
+      actions[#actions + 1] = { label = "Desktop", action = "desktop" }
+      actions[#actions + 1] = { label = "Lock", action = "lock" }
+      actions[#actions + 1] = { label = "Restart", action = "reboot", color = theme.warn }
+      actions[#actions + 1] = { label = "Shut down", action = "shutdown", color = theme.err }
+    end
+    local colW = 14
+    for _, it in ipairs(appItems) do colW = math.max(colW, #it.label + 5) end
+    local top = 2
+    local items = {}
+    if q ~= "" then
+      -- what's been typed, as the first row
+      items[#items + 1] = { search = true, label = "> " .. menuFilter .. "_", x = 1, y = 2, w = colW, color = theme.moon }
+      top = 3
+      if #appItems == 0 then items[#items + 1] = { label = "No app matches", x = 1, y = 3, w = colW, color = theme.dim, inert = true } end
+    end
+    local per = math.max(1, H - top)
+    local maxCols = math.max(1, math.floor(W / colW))
+    -- too many for the screen (pockets, turtles): list the first ones and say how to find the rest
+    local room = maxCols * per - (#actions > 0 and (#actions + 1) or 0)
+    if #appItems > room then
+      -- Settings stays reachable
+      local settings
+      for i, it in ipairs(appItems) do if it.app.id == "settings" then settings = table.remove(appItems, i); break end end
+      while #appItems > math.max(0, room - (settings and 2 or 1)) do table.remove(appItems) end
+      if settings then appItems[#appItems + 1] = settings end
+      appItems[#appItems + 1] = { label = "Type to find more", inert = true, color = theme.dim }
+    end
+    -- apps fill columns top to bottom; the actions go under a line at the end
+    local cols = { {} }
+    for _, it in ipairs(appItems) do
+      if #cols[#cols] >= per then cols[#cols + 1] = {} end
+      table.insert(cols[#cols], it)
+    end
+    if #actions > 0 then
+      if #cols[#cols] + 1 + #actions > per then cols[#cols + 1] = {} end
+      if #cols[#cols] > 0 then table.insert(cols[#cols], { sep = true }) end
+      for _, it in ipairs(actions) do table.insert(cols[#cols], it) end
+    end
+    local mh = (top - 2)
+    for c, col in ipairs(cols) do
+      for i, it in ipairs(col) do
+        it.x, it.y, it.w = 1 + (c - 1) * colW, top + i - 1, colW
+        items[#items + 1] = it
+      end
+      mh = math.max(mh, (top - 2) + #col)
+    end
+    if #appItems == 0 and q ~= "" then mh = 2 end
+    local mw = math.min(W, colW * #cols)
+    for _, it in ipairs(items) do if it.search then it.w = mw end end
+    menu = { items = items, x = 1, y = 2, w = mw, h = math.max(1, mh) }
+    wm.redraw()
+  end
+
+  local function closeMenu()
+    menu = nil
+    menuFilter = ""
+    wm.redraw()
+  end
+
+  local function doAction(action)
+    if action == "desktop" then focus(nil)
+    elseif action == "lock" then
+      hollow.lockScreen()
+    elseif action == "reboot" then
+      if #procs == 0 or hollow.confirmNative("Restart", "Close all apps and restart?") then os.reboot() end
+      wm.redraw()
+    elseif action == "shutdown" then
+      if #procs == 0 or hollow.confirmNative("Shut down", "Close all apps and shut down?") then os.shutdown() end
+      wm.redraw()
+    end
+  end
+
+  local function menuClick(x, y)
+    local m = menu
+    menu = nil
+    menuFilter = ""
+    wm.redraw()
+    for _, it in ipairs(m.items) do
+      if not it.sep and y == it.y and x >= it.x and x < it.x + it.w then
+        if it.app then wm.openApp(it.app.id) elseif it.action then doAction(it.action) end
+        return
+      end
+    end
+  end
+
+  local function barClick(x)
+    if noticeBtn and ui.hit(noticeBtn, x, 1) then
+      for _, p in ipairs(procs) do
+        if p.title == "Alerts" then focus(p); return end
+      end
+      wm.openApp("alerts")
+      return
+    end
+    if updateBtn and ui.hit(updateBtn, x, 1) then
+      if hollow.confirmNative("Restart to update", (hollow.name or "HollowOS") .. " " .. tostring(hollow.updater.installed)
+          .. " is installed. Close all apps and restart now?") then os.reboot() end
+      wm.redraw()
+      return
+    end
+    if ui.hit(menuBtn, x, 1) then
+      if menu then closeMenu() else openMenu() end
+      return
+    end
+    for _, r in ipairs(tabRects) do
+      if x >= r.x and x < r.x + r.w then
+        if x >= r.closeX then
+          r.proc.dead = true
+          reap()
+        else
+          focus(r.proc)
+        end
+        return
+      end
+    end
+  end
+
+  local function desktopClick(x, y)
+    if desktopNav then
+      if ui.hit(desktopNav.prev, x, y) then desktopPage = math.max(1, desktopPage - 1); wm.redraw(); return end
+      if ui.hit(desktopNav.next, x, y) then desktopPage = math.min(desktopPages, desktopPage + 1); wm.redraw(); return end
+    end
+    for _, t in ipairs(desktopTiles) do
+      if ui.hit(t, x, y) then wm.openApp(t.app.id); return end
+    end
+  end
+
+  local function broadcast(ev)
+    local list = {}
+    for _, s in ipairs(services) do list[#list + 1] = s end
+    for _, p in ipairs(procs) do list[#list + 1] = p end
+    for _, p in ipairs(list) do resume(p, ev) end
+  end
+
+  -- Main loop ----------------------------------------------------------------
+
+  function wm.run(opts)
+    opts = opts or {}
+    native.setBackgroundColor(theme.bg)
+    native.clear()
+    clockTimer = os.startTimer(1)
+    for _, s in ipairs(opts.services or {}) do wm.service(s.title, s.path) end
+    if opts.lockFn then wm.lock(opts.lockFn) else wm.redraw() end
+    local lastInput = os.clock()
+
+    while running do
+      local ev = table.pack(os.pullEventRaw())
+      local e = ev[1]
+      if INPUT[e] then lastInput = os.clock() end
+      -- lock by itself after a while with nobody using it (Settings > Auto-lock)
+      if e == "timer" and ev[2] == clockTimer and not locker and opts.autoLock then
+        local mins = opts.autoLock()
+        if mins and mins > 0 and os.clock() - lastInput >= mins * 60 then
+          lastInput = os.clock()
+          hollow.lockScreen()
+        end
+      end
+
+      if locker then
+        if INPUT[e] then
+          resume(locker, ev)
+        elseif e == "timer" and ev[2] == clockTimer then
+          clockTimer = os.startTimer(1)
+        elseif e == "timer" and ev[2] == toastTimer then
+          toast, toastTimer = nil, nil
+        elseif e ~= "hollow_redraw" then
+          resume(locker, ev)
+          broadcast(ev)
+        end
+
+      elseif e == "mouse_click" or e == "mouse_up" or e == "mouse_drag" or e == "mouse_scroll" then
+        local x, y = ev[3], ev[4]
+        if menu then
+          if e == "mouse_click" then menuClick(x, y) end
+        elseif y == 1 then
+          if e == "mouse_click" then barClick(x) end
+        elseif focused then
+          resume(focused, { e, ev[2], x, y - 1, n = 4 })
+        elseif e == "mouse_click" then
+          desktopClick(x, y)
+        elseif e == "mouse_scroll" and desktopPages > 1 then
+          desktopPage = math.max(1, math.min(desktopPages, desktopPage + ev[2]))
+          wm.redraw()
+        end
+
+      elseif e == "char" or e == "key" or e == "key_up" or e == "paste" or e == "terminate" then
+        if menu then
+          -- type to search the apps; Enter opens the first match
+          if e == "char" then menuFilter = menuFilter .. ev[2]; openMenu()
+          elseif e == "key" and ev[2] == keys.backspace then
+            if menuFilter == "" then closeMenu() else menuFilter = menuFilter:sub(1, -2); openMenu() end
+          elseif e == "key" and (ev[2] == keys.enter or ev[2] == keys.numPadEnter) then
+            local first
+            for _, it in ipairs(menu.items) do if it.app then first = it.app; break end end
+            closeMenu()
+            if first then wm.openApp(first.id) end
+          elseif e == "key" and (ev[2] == keys.tab or ev[2] == keys.delete or ev[2] == keys.up or ev[2] == keys.down
+              or ev[2] == keys.left or ev[2] == keys.right or ev[2] == keys.home) then
+            closeMenu()
+          end
+        elseif focused then
+          resume(focused, ev)
+        end
+
+      elseif e == "timer" and ev[2] == clockTimer then
+        clockTimer = os.startTimer(1)
+        drawBar()
+        restoreCursor()
+
+      elseif e == "timer" and ev[2] == toastTimer then
+        toast, toastTimer = nil, nil
+        drawBar()
+        restoreCursor()
+
+      elseif e == "hollow_redraw" then
+        wm.redraw()
+
+      else
+        broadcast(ev)
+      end
+
+      reap()
+      restoreCursor()
+    end
+  end
+
+  return wm
+end
+]] },
+  { path = "hollow/services/map.lua", data = [[
+-- HollowOS service: everything the Map shows.
+--   me        this computer's position: from GPS (gps.locate) or set by hand in the Map app
+--   players   from an Advanced Peripherals Player Detector (playerDetector), if one is attached
+--   beacons   other HollowOS computers sharing their position over rednet ("hollow_map")
+--   waypoints saved places (in the config)
+
+local cfg = hollow.config
+local PROTOCOL = "hollow_map"
+local PLAYERS_EVERY = 2
+local GPS_EVERY = 60
+local BEACON_EVERY = 10
+local BEACON_TTL = 45
+
+cfg.map = cfg.map or {}
+local mc = cfg.map
+mc.waypoints = mc.waypoints or {}   -- { { name, x, y, z, dim, colour } }
+mc.dim = mc.dim or "minecraft:overworld"
+if mc.share == nil then mc.share = true end
+
+local map = {
+  me = mc.home and { x = mc.home.x, y = mc.home.y, z = mc.home.z, source = "set" } or nil,
+  players = {},  -- name -> { x, y, z, dim, health }
+  beacons = {},  -- id -> { label, x, y, z, dim, seen, pocket }
+  detector = nil,
+}
+hollow.map = map
+
+local function changed() os.queueEvent("hollow_map") end
+
+-- Short dimension names for lists.
+function map.dimName(d)
+  d = tostring(d or "?")
+  local n = d:match(":(.+)$") or d
+  n = n:gsub("_", " ")
+  return n
+end
+
+-- Distance and compass direction from this computer.
+function map.bearing(x, z)
+  if not map.me then return nil end
+  local dx, dz = x - map.me.x, z - map.me.z
+  local dist = math.floor(math.sqrt(dx * dx + dz * dz) + 0.5)
+  if dist < 2 then return dist, "here" end
+  local ang = math.deg(math.atan2(dx, -dz)) % 360 -- 0 = north (-z), 90 = east (+x)
+  local dirs = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" }
+  return dist, dirs[math.floor((ang + 22.5) / 45) % 8 + 1]
+end
+
+function map.setHome(x, y, z, dim)
+  mc.home = { x = x, y = y, z = z }
+  if dim then mc.dim = dim end
+  map.me = { x = x, y = y, z = z, source = "set" }
+  hollow.saveConfig()
+  changed()
+end
+
+function map.clearHome()
+  mc.home = nil
+  map.me = nil
+  hollow.saveConfig()
+  os.queueEvent("hollow_map_gps")
+end
+
+function map.addWaypoint(w)
+  table.insert(mc.waypoints, w)
+  hollow.saveConfig()
+  changed()
+end
+
+function map.removeWaypoint(i)
+  table.remove(mc.waypoints, i)
+  hollow.saveConfig()
+  changed()
+end
+
+-- Every marker to draw, in this dimension or all: { kind, name, x, y, z, dim, colour, info }
+function map.markers()
+  local list = {}
+  if map.me then
+    list[#list + 1] = { kind = "me", name = os.getComputerLabel() or "This computer", x = map.me.x, y = map.me.y,
+      z = map.me.z, dim = mc.dim }
+  end
+  for _, w in ipairs(mc.waypoints) do
+    list[#list + 1] = { kind = "waypoint", name = w.name, x = w.x, y = w.y, z = w.z, dim = w.dim or mc.dim, colour = w.colour }
+  end
+  for name, p in pairs(map.players) do
+    list[#list + 1] = { kind = "player", name = name, x = p.x, y = p.y, z = p.z, dim = p.dim, health = p.health }
+  end
+  for id, b in pairs(map.beacons) do
+    list[#list + 1] = { kind = b.pocket and "pocket" or "computer", name = b.label or ("#" .. id), x = b.x, y = b.y,
+      z = b.z, dim = b.dim }
+  end
+  return list
+end
+
+-- Position sources -----------------------------------------------------------------
+
+local function locate()
+  if mc.home then return end
+  if not gps then return end
+  local x, y, z = gps.locate(2)
+  if x then
+    local was = map.me
+    map.me = { x = math.floor(x), y = math.floor(y), z = math.floor(z), source = "gps" }
+    if not was or was.x ~= map.me.x or was.z ~= map.me.z then changed() end
+  end
+end
+
+local function pollPlayers()
+  local det
+  for _, n in ipairs(peripheral.getNames()) do
+    if peripheral.getType(n) == "playerDetector" then det = peripheral.wrap(n); map.detector = n; break end
+  end
+  if not det then
+    if map.detector then map.detector = nil; map.players = {}; changed() end
+    return
+  end
+  local ok, names = pcall(det.getOnlinePlayers)
+  if not ok or type(names) ~= "table" then return end
+  local now = {}
+  for _, name in ipairs(names) do
+    local ok2, p = pcall(det.getPlayerPos, name)
+    if ok2 and type(p) == "table" and p.x then
+      now[name] = { x = math.floor(p.x), y = math.floor(p.y or 0), z = math.floor(p.z), dim = p.dimension, health = p.health }
+    end
+  end
+  map.players = now
+  changed()
+end
+
+local function openModems()
+  local any = false
+  for _, n in ipairs(peripheral.getNames()) do
+    if peripheral.getType(n) == "modem" then
+      if not rednet.isOpen(n) then pcall(rednet.open, n) end
+      any = true
+    end
+  end
+  return any
+end
+
+local function beacon()
+  if not mc.share or not map.me or not openModems() then return end
+  rednet.broadcast({ type = "pos", label = os.getComputerLabel() or ("#" .. os.getComputerID()),
+    x = map.me.x, y = map.me.y, z = map.me.z, dim = mc.dim, pocket = pocket ~= nil }, PROTOCOL)
+end
+
+-- Main --------------------------------------------------------------------------------
+-- One timer drives everything and is re-armed after each round: gps.locate waits a couple of
+-- seconds and swallows other events meanwhile, so separate timers could be lost.
+
+local last = { players = -100, gps = -100, beacon = -100 }
+local tick = os.startTimer(0)
+while true do
+  local e, a, b, c = os.pullEvent()
+  if e == "timer" and a == tick then
+    local now = os.clock()
+    if now - last.players >= PLAYERS_EVERY then
+      last.players = now
+      pollPlayers()
+      for id, bc in pairs(map.beacons) do
+        if now - bc.seen > BEACON_TTL then map.beacons[id] = nil; changed() end
+      end
+    end
+    if now - last.beacon >= BEACON_EVERY then last.beacon = now; beacon() end
+    if now - last.gps >= GPS_EVERY then last.gps = now; locate() end
+    tick = os.startTimer(1)
+  elseif e == "hollow_map_gps" then
+    last.gps = -100
+  elseif e == "rednet_message" and c == PROTOCOL and type(b) == "table" and b.type == "pos"
+      and tonumber(b.x) and tonumber(b.z) and a ~= os.getComputerID() then
+    map.beacons[a] = { label = tostring(b.label or ("#" .. a)), x = tonumber(b.x), y = tonumber(b.y) or 0,
+      z = tonumber(b.z), dim = b.dim and tostring(b.dim) or nil, seen = os.clock(), pocket = b.pocket == true }
+    changed()
+  elseif e == "playerJoin" or e == "playerLeave" or e == "playerChangedDimension"
+      or e == "peripheral" or e == "peripheral_detach" then
+    last.players = -100
+  end
+end
+]] },
+  { path = "hollow/services/share.lua", data = [[
+-- HollowOS service: shares alerts between HollowOS computers over rednet (wireless or ender
+-- modems, or cable). A pocket computer can show the base's alerts wherever you are.
+-- Both ends need the same share code, so other players' computers can't send you fake alerts.
+
+local PROTOCOL = "hollow_alert"
+local cfg = hollow.config
+cfg.share = cfg.share or {}
+local sc = cfg.share
+
+local share = { received = 0, sent = 0 }
+hollow.share = share
+
+local function openModems()
+  for _, n in ipairs(peripheral.getNames()) do
+    if peripheral.getType(n) == "modem" and not rednet.isOpen(n) then pcall(rednet.open, n) end
+  end
+  return rednet.isOpen()
+end
+
+function share.ready() return sc.code ~= nil and sc.code ~= "" end
+function share.hasModem() return openModems() end
+
+local function label() return os.getComputerLabel() or ("Computer #" .. os.getComputerID()) end
+
+openModems()
+while true do
+  local e, a, b, c = os.pullEvent()
+  if e == "hollow_log" then
+    local text, kind = a, b
+    -- only alerts (red security-log entries), and never ones that came from another computer
+    if sc.send and share.ready() and kind == "alert" and not tostring(text):find("^%[from ") then
+      if openModems() then
+        rednet.broadcast({ code = sc.code, text = text, from = label(), kind = kind }, PROTOCOL)
+        share.sent = share.sent + 1
+      end
+    end
+  elseif e == "rednet_message" and c == PROTOCOL then
+    local id, msg = a, b
+    if sc.receive and share.ready() and type(msg) == "table" and msg.code == sc.code
+        and id ~= os.getComputerID() and type(msg.text) == "string" then
+      share.received = share.received + 1
+      hollow.notify(tostring(msg.from or ("#" .. id)) .. ": " .. msg.text:sub(1, 200), 6)
+    end
+  elseif e == "peripheral" then
+    openModems()
+  end
+end
+]] },
+  { path = "hollow/services/sounds.lua", data = [[
+-- HollowOS service: plays alerts through any speaker connected to the computer.
+-- Red alerts (lockdowns, intruders, raids, incoming wormholes, low power...) get an alarm;
+-- other important pop-ups (timers, landings, updates) get a chime. Settings > Alert sounds.
+
+local cfg = hollow.config
+local snd = {}
+hollow.sounds = snd
+
+local function speakers()
+  local list = {}
+  for _, n in ipairs(peripheral.getNames()) do
+    if peripheral.getType(n) == "speaker" then list[#list + 1] = peripheral.wrap(n) end
+  end
+  return list
+end
+
+-- a tune is { {instrument, pitch, pause}, ... }; pitches are 0-24 note-block steps
+local ALARM = { { "bit", 18, 0.15 }, { "bit", 12, 0.15 }, { "bit", 18, 0.15 }, { "bit", 12, 0.15 }, { "bit", 18, 0.15 }, { "bit", 12, 0 } }
+local CHIME = { { "chime", 12, 0.2 }, { "chime", 19, 0 } }
+
+local queue = {}
+local function play(tune)
+  if cfg.sounds == false then return end
+  if #speakers() == 0 then return end
+  for _, n in ipairs(tune) do queue[#queue + 1] = n end
+  os.queueEvent("hollow_sound")
+end
+
+function snd.test() play(CHIME) end
+function snd.alarm() play(ALARM) end
+function snd.chime() play(CHIME) end
+
+local lastAlarm = -10
+local timer = nil
+local function step()
+  if timer or #queue == 0 then return end
+  local n = table.remove(queue, 1)
+  for _, sp in ipairs(speakers()) do pcall(sp.playNote, n[1], 2, n[2]) end
+  if n[3] > 0 then timer = os.startTimer(n[3]) else step() end
+end
+
+while true do
+  local e, a, b = os.pullEvent()
+  if e == "hollow_log" and b == "alert" then
+    lastAlarm = os.clock()
+    -- a lockdown already sounds the Security siren
+    local siren = hollow.security and hollow.security.locked and not (cfg.security and cfg.security.siren == false)
+    if not siren and os.clock() - (snd.lastAlarmPlayed or -10) > 2 then
+      snd.lastAlarmPlayed = os.clock()
+      queue = {} -- an alarm beats a chime that's still playing
+      play(ALARM)
+    end
+  elseif e == "hollow_notices" then
+    -- the pop-up for the same alert arrives alongside the log entry: don't chime over the alarm
+    local n = hollow.notices and hollow.notices.list[1]
+    if n and n.important and os.clock() - lastAlarm > 1 and #queue == 0 then play(CHIME) end
+  elseif e == "hollow_sound" then
+    step()
+  elseif e == "timer" and a == timer then
+    timer = nil
+    step()
+  end
+end
+]] },
+  { path = "hollow/services/startapp.lua", data = [[
+-- HollowOS service: opens an edition's main app when the computer starts (HollowOS Pocket: Base).
+local p = hollow.profile
+if p and p.startApp and hollow.open then
+  sleep(0.2) -- let the desktop draw first
+  pcall(hollow.open, p.startApp)
+end
+]] },
+  { path = "hollow/services/timers.lua", data = [[
+-- HollowOS service: countdown timers (real time, kept across restarts) and daily alarms
+-- (in-game time). Each one pops up an alert when it goes off.
+local cfg = hollow.config
+cfg.timers = cfg.timers or {}
+local list = cfg.timers
+local tm = {}
+hollow.timers = tm
+
+local function now() return os.epoch("utc") / 1000 end
+
+function tm.list() return list end
+function tm.remaining(t) return math.max(0, (t.endsAt or 0) - now()) end
+
+function tm.addCountdown(name, seconds)
+  list[#list + 1] = { kind = "countdown", name = name, seconds = seconds, endsAt = now() + seconds }
+  hollow.saveConfig()
+  os.queueEvent("hollow_timers")
+end
+
+function tm.addAlarm(name, hour)
+  list[#list + 1] = { kind = "alarm", name = name, hour = hour, lastDay = nil }
+  hollow.saveConfig()
+  os.queueEvent("hollow_timers")
+end
+
+function tm.remove(i)
+  table.remove(list, i)
+  hollow.saveConfig()
+  os.queueEvent("hollow_timers")
+end
+
+function tm.restart(i)
+  local t = list[i]
+  if t and t.kind == "countdown" then
+    t.endsAt, t.done = now() + t.seconds, nil
+    hollow.saveConfig()
+    os.queueEvent("hollow_timers")
+  end
+end
+
+local function check()
+  local changed = false
+  for _, t in ipairs(list) do
+    if t.kind == "countdown" and not t.done and now() >= (t.endsAt or 0) then
+      t.done = true
+      changed = true
+      hollow.notify("Timer: " .. t.name .. " is done", 8)
+    elseif t.kind == "alarm" then
+      local inWindow = (os.time() - t.hour) % 24 < 0.25
+      if inWindow and t.lastDay ~= os.day() then
+        t.lastDay = os.day()
+        changed = true
+        hollow.notify("Alarm: " .. t.name, 8)
+      end
+    end
+  end
+  if changed then hollow.saveConfig() end
+  os.queueEvent("hollow_timers")
+end
+
+local timer = os.startTimer(1)
+while true do
+  local e, a = os.pullEvent()
+  if e == "timer" and a == timer then
+    check()
+    timer = os.startTimer(1)
+  end
+end
+]] },
+  { path = "hollow/services/updater.lua", data = [[
+-- HollowOS service: updates HollowOS from its GitHub repo.
+-- The repo has manifest.lua at its root: the version, and every file with its SHA-256.
+-- An update downloads every changed file, checks each hash, and only then swaps them in.
+-- /hollow/data (settings, password, logs) is never touched.
+
+local cfg = hollow.config
+cfg.update = cfg.update or {}
+local uc = cfg.update
+
+-- First start after an update: show what's new (not on a brand-new install).
+if cfg.seenVersion ~= hollow.version then
+  local updated = cfg.seenVersion ~= nil
+  cfg.seenVersion = hollow.version
+  hollow.saveConfig()
+  if updated and hollow.open then pcall(hollow.open, "whatsnew") end
+end
+-- an edition (HollowOS Pocket) updates from its own repo
+local defaultRepo = (hollow.profile and hollow.profile.repo) or "Darkmoon-Hollow-Development/HollowOS"
+if not uc.repo or (hollow.profile and hollow.profile.repo and uc.repo ~= defaultRepo) then uc.repo = defaultRepo end
+uc.branch = uc.branch or "main"
+uc.mode = uc.mode or "auto"         -- "auto" installs, "ask" tells you, "manual" only when you check
+local FIRST_CHECK = 20               -- seconds after boot
+local EVERY = 6 * 3600 * 1000        -- between checks, in real-world milliseconds
+local STAGE = hollow.root .. "/.update"
+local BACKUP = hollow.root .. "/.backup"
+
+local up = {
+  current = hollow.version,
+  latest = nil,      -- version on GitHub, once checked
+  manifest = nil,
+  state = "idle",    -- idle, checking, downloading, installing, ready (restart needed), error
+  message = nil,
+  progress = nil,    -- { done, total }
+  ready = false,
+}
+hollow.updater = up
+
+-- Files come from one exact commit, so a download never mixes two versions and GitHub's
+-- five-minute cache of branch files doesn't matter. `ref` is set by up.check().
+local ref = nil
+local function raw(path)
+  return "https://raw.githubusercontent.com/" .. uc.repo .. "/" .. (ref or uc.branch) .. "/" .. path
+end
+
+local function say(state, message)
+  up.state, up.message = state, message
+  os.queueEvent("hollow_update")
+end
+
+-- "1.10.2" > "1.9.9"
+function up.newer(a, b)
+  local function parts(v) local t = {}; for n in tostring(v):gmatch("%d+") do t[#t + 1] = tonumber(n) end; return t end
+  local x, y = parts(a), parts(b)
+  for i = 1, math.max(#x, #y) do
+    local p, q = x[i] or 0, y[i] or 0
+    if p ~= q then return p > q end
+  end
+  return false
+end
+
+local function get(url)
+  if not http then return nil, "the internet is turned off for computers on this server" end
+  local ok, res, err = pcall(http.get, { url = url, binary = true,
+    headers = { ["User-Agent"] = "HollowOS/" .. hollow.version } })
+  if not ok then return nil, tostring(res) end
+  if not res then return nil, tostring(err) end
+  local body = res.readAll() or ""
+  res.close()
+  return body
+end
+
+local function localHash(path)
+  if not fs.exists(path) or fs.isDir(path) then return nil end
+  local f = fs.open(path, "rb")
+  local s = f.readAll() or ""
+  f.close()
+  return hollow.sha256(s)
+end
+
+-- The commit the branch points at now (GitHub's API answers with just the hash).
+local function latestCommit()
+  if not http then return nil end
+  local ok, res = pcall(http.get, { url = "https://api.github.com/repos/" .. uc.repo .. "/commits/" .. uc.branch,
+    headers = { ["Accept"] = "application/vnd.github.sha", ["User-Agent"] = "HollowOS/" .. hollow.version } })
+  if not ok or not res then return nil end
+  local sha = (res.readAll() or ""):match("^%x+$")
+  res.close()
+  return sha and #sha >= 7 and sha or nil
+end
+
+-- Fetches the manifest. Returns it, or nil and why.
+function up.fetchManifest()
+  ref = latestCommit() -- nil: fall back to the branch
+  local body, err = get(raw("manifest.lua"))
+  if not body then return nil, "Couldn't reach GitHub: " .. tostring(err) end
+  local m = textutils.unserialize(body)
+  if type(m) ~= "table" or not m.version or type(m.files) ~= "table" then
+    return nil, "The repo's manifest.lua is missing or broken"
+  end
+  return m
+end
+
+-- Checks GitHub. If `install` (or auto mode), installs a newer version too.
+function up.check(install)
+  if up.state == "checking" or up.state == "downloading" or up.state == "installing" then return end
+  say("checking", "Checking " .. uc.repo .. "...")
+  local m, err = up.fetchManifest()
+  uc.lastCheck = os.epoch("utc")
+  hollow.saveConfig()
+  if not m then say("error", err); return end
+  up.manifest, up.latest = m, m.version
+  if up.ready then say("ready", (hollow.name or "HollowOS") .. " " .. up.installed .. " is installed. Restart to finish."); return end
+  if not up.newer(m.version, up.current) then
+    say("idle", (hollow.name or "HollowOS") .. " " .. up.current .. " is up to date.")
+    return
+  end
+  if install or uc.mode == "auto" then
+    up.install()
+  else
+    say("available", (hollow.name or "HollowOS") .. " " .. m.version .. " is available.")
+    hollow.notify("Update available: HollowOS " .. m.version, 6)
+  end
+end
+
+local function fileOK(path, data, want)
+  return hollow.sha256(data) == want
+end
+
+-- Downloads, checks and installs the manifest's version.
+function up.install()
+  local m = up.manifest
+  if not m then return end
+  -- what's changed
+  local todo = {}
+  for _, f in ipairs(m.files) do
+    if type(f.path) == "string" and f.path:match("^[%w_%-/%.]+$") and not f.path:find("..", 1, true)
+        and (f.path:sub(1, 7) == "hollow/" or f.path == "startup.lua") and f.path:sub(1, 12) ~= "hollow/data/" then
+      if localHash("/" .. f.path) ~= f.sha256 then todo[#todo + 1] = f end
+    end
+  end
+  -- download everything first, into the staging folder
+  if fs.exists(STAGE) then fs.delete(STAGE) end
+  local need = 0
+  for _, f in ipairs(todo) do need = need + (f.size or 0) end
+  if need > fs.getFreeSpace("/") then
+    say("error", "Not enough disk space for the update (" .. math.ceil(need / 1024) .. "K needed)")
+    return
+  end
+  say("downloading", "Downloading HollowOS " .. m.version .. "...")
+  for i, f in ipairs(todo) do
+    up.progress = { done = i - 1, total = #todo }
+    os.queueEvent("hollow_update")
+    local data, err = get(raw(f.path))
+    if not data then fs.delete(STAGE); say("error", "Download failed (" .. f.path .. "): " .. tostring(err)); return end
+    if not fileOK(f.path, data, f.sha256) then
+      fs.delete(STAGE)
+      say("error", "Download of " .. f.path .. " didn't match its checksum. Nothing was changed.")
+      return
+    end
+    local h = fs.open(STAGE .. "/" .. f.path, "wb")
+    h.write(data)
+    h.close()
+  end
+  up.progress = nil
+
+  -- swap the files in, keeping the old ones in /hollow/.backup
+  say("installing", "Installing HollowOS " .. m.version .. "...")
+  if fs.exists(BACKUP) then fs.delete(BACKUP) end
+  for _, f in ipairs(todo) do
+    local dest = "/" .. f.path
+    if fs.exists(dest) then fs.copy(dest, BACKUP .. "/" .. f.path) end
+    if fs.exists(dest) then fs.delete(dest) end
+    fs.move(STAGE .. "/" .. f.path, dest)
+  end
+  -- files the new version no longer has (apps, libraries and services only)
+  local keep = {}
+  for _, f in ipairs(m.files) do keep["/" .. f.path] = true end
+  for _, dir in ipairs({ "/hollow/apps", "/hollow/lib", "/hollow/services" }) do
+    if fs.isDir(dir) then
+      for _, name in ipairs(fs.list(dir)) do
+        local p = dir .. "/" .. name
+        if not keep[p] and not fs.isDir(p) then fs.move(p, BACKUP .. p) end
+      end
+    end
+  end
+  fs.delete(STAGE)
+  up.ready, up.installed = true, m.version
+  if hollow.security then hollow.security.addLog("HollowOS updated to " .. m.version, "ok") end
+  say("ready", (hollow.name or "HollowOS") .. " " .. m.version .. " is installed. Restart to finish.")
+  hollow.notify((hollow.name or "HollowOS") .. " " .. m.version .. " installed: restart to finish", 8)
+  os.queueEvent("hollow_redraw")
+end
+
+-- Puts back the files the last update replaced.
+function up.rollback()
+  if not fs.exists(BACKUP) then return false end
+  local function walk(dir)
+    for _, name in ipairs(fs.list(BACKUP .. dir)) do
+      local p = dir .. "/" .. name
+      if fs.isDir(BACKUP .. p) then walk(p)
+      else
+        if fs.exists(p) then fs.delete(p) end
+        fs.copy(BACKUP .. p, p)
+      end
+    end
+  end
+  walk("")
+  return true
+end
+
+function up.setMode(mode) uc.mode = mode; hollow.saveConfig() end
+
+-- Main ----------------------------------------------------------------------
+
+local timer = os.startTimer(FIRST_CHECK)
+while true do
+  local e, a = os.pullEvent()
+  if e == "timer" and a == timer then
+    local due = not uc.lastCheck or os.epoch("utc") - uc.lastCheck >= EVERY
+    if uc.mode ~= "manual" and due and not up.ready then up.check(false) end
+    timer = os.startTimer(600) -- look again in ten minutes whether a check is due
+  elseif e == "hollow_update_check" then
+    up.check(a == "install")
+  elseif e == "hollow_update_install" then
+    up.install()
+  end
+end
+]] },
+  { path = "startup.lua", data = [[
+-- HollowOS by Darkmoon Hollow Development
+shell.run("/hollow/boot.lua")
+]] }
+}
+
+local DISPLAY = [[
+]]
+
+local args = { ... }
+local function col(c) if term.isColour() then term.setTextColour(c) end end
+
+if term.isColour() then
+  term.setPaletteColour(colours.purple, 0x8656F3)
+  term.setPaletteColour(colours.lightBlue, 0xBFD3FF)
+end
+term.clear(); term.setCursorPos(1, 1)
+col(colours.purple); print("Darkmoon Hollow")
+col(colours.lightBlue); print("HollowOS Pocket " .. VERSION .. " installer")
+col(colours.white); print()
+
+local function keepStartup(marker)
+  if fs.exists("/startup.lua") then
+    local f = fs.open("/startup.lua", "r"); local s = f.readAll(); f.close()
+    if not s:find(marker, 1, true) then
+      if fs.exists("/startup.old.lua") then fs.delete("/startup.old.lua") end
+      fs.move("/startup.lua", "/startup.old.lua")
+      col(colours.lightGrey); print("Your old startup.lua was saved as startup.old.lua")
+    end
+  end
+end
+
+if args[1] == "display" then
+  print("This sets up HollowOS Display: this computer shows the status boards a HollowOS computer sends it, on its own monitors. It needs a wireless or ender modem.")
+  write("Install? (y/n) ")
+  if read():lower():sub(1, 1) ~= "y" then print("Cancelled."); return end
+  keepStartup("hollow-display")
+  local f = fs.open("/hollow-display.lua", "w"); f.write(DISPLAY); f.close()
+  f = fs.open("/startup.lua", "w"); f.write('shell.run("/hollow-display.lua")\n'); f.close()
+  col(colours.lime); print("HollowOS Display installed.")
+  col(colours.white)
+  write("Start it now? (y/n) ")
+  if read():lower():sub(1, 1) == "y" then shell.run("/hollow-display.lua") end
+  return
+end
+
+if args[1] == "uninstall" then
+  write("Remove HollowOS from this computer? (y/n) ")
+  if read():lower():sub(1, 1) ~= "y" then print("Cancelled."); return end
+  fs.delete("/hollow")
+  if fs.exists("/startup.lua") then
+    local f = fs.open("/startup.lua", "r"); local s = f.readAll(); f.close()
+    if s:find("hollow/boot.lua", 1, true) then fs.delete("/startup.lua") end
+  end
+  if fs.exists("/startup.old.lua") and not fs.exists("/startup.lua") then fs.move("/startup.old.lua", "/startup.lua") end
+  col(colours.lime); print("HollowOS removed. Reboot to finish.")
+  return
+end
+
+if not term.isColour() then
+  col(colours.white)
+  print("HollowOS needs an Advanced Computer (gold).")
+  return
+end
+
+local updating = fs.exists("/hollow/boot.lua")
+print(updating and "This updates HollowOS. Your settings and password are kept."
+               or "This installs HollowOS and makes it start when the computer boots.")
+write((updating and "Update" or "Install") .. "? (y/n) ")
+if read():lower():sub(1, 1) ~= "y" then print("Cancelled."); return end
+
+-- keep an existing, non-HollowOS startup program
+keepStartup("hollow/boot.lua")
+
+local w = term.getSize()
+local _, y = term.getCursorPos()
+for i, file in ipairs(FILES) do
+  local f = fs.open("/" .. file.path, "w")
+  f.write(file.data)
+  f.close()
+  term.setCursorPos(1, y)
+  term.clearLine()
+  col(colours.lightGrey)
+  write(("[%d/%d] %s"):format(i, #FILES, file.path):sub(1, w))
+end
+fs.makeDir("/hollow/data")
+print(); print()
+col(colours.lime); print("HollowOS Pocket " .. VERSION .. " installed.")
+col(colours.white)
+write("Reboot now? (y/n) ")
+if read():lower():sub(1, 1) == "y" then os.reboot() end
