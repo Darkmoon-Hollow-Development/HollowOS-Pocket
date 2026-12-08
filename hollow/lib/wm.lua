@@ -218,6 +218,7 @@ return function(env)
       focused.win.redraw()
     else
       for _, p in ipairs(procs) do p.win.setVisible(false) end
+      theme.apply(native) -- an app (like Images) may have changed the colours
       drawDesktop()
     end
     drawMenu()

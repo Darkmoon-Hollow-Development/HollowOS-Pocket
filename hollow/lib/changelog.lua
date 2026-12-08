@@ -1,6 +1,15 @@
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.1.0",
+    summary = "Images on the pocket, plus every fix from HollowOS 1.21.0.",
+    added = {
+      { "Images", "Import pictures (drag a PNG onto the screen, or paste a picture's web address) and view them in colour." },
+    },
+    changed = {},
+    removed = {},
+  },
+  {
     version = "1.0.0",
     summary = "HollowOS for the Advanced Ender Pocket Computer: your whole base in your pocket.",
     added = {

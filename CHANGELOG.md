@@ -6,6 +6,25 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.1.0
+
+### Summary
+
+Images on the pocket, plus every fix from HollowOS 1.21.0.
+
+### Added
+
+- **Images**
+  - Import pictures (drag a PNG onto the screen, or paste a picture's web address) and view them in colour.
+
+### Changed
+
+- Nothing.
+
+### Removed
+
+- Nothing.
+
 ## 1.0.0
 
 ### Summary

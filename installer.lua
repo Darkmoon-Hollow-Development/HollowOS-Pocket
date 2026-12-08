@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.0.0 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.1.0 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.0.0"
+local VERSION = "1.1.0"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.19.1"
+local VERSION = "1.21.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -91,7 +91,7 @@ local ROLES = {
   -- users: everything except changing the computer itself
   user = { settings = false, terminal = false, lua = false, automation = false, monitors = false, devices = false, redstone = false },
   -- guests: only harmless apps
-  guest = { map = true, world = true, todo = true, chat = true, calculator = true, timers = true, whatsnew = true, alerts = true, notes = true, browser = true },
+  guest = { map = true, world = true, todo = true, images = true, chat = true, calculator = true, timers = true, whatsnew = true, alerts = true, notes = true, browser = true },
 }
 local current = { name = nil, role = "admin" } -- name nil: the owner (config.user, set during setup)
 
@@ -426,6 +426,7 @@ local apps = {
   { id = "world",     name = "World",     icon = "~*", bg = colors.lightBlue, fg = colors.black },
   { id = "timers",    name = "Timers",    icon = "(:", bg = colors.cyan,      fg = colors.black },
   { id = "calculator", name = "Calc",     icon = "+=", bg = colors.gray,      fg = colors.white },
+  { id = "images",    name = "Images",    icon = "/\\", bg = colors.pink,     fg = colors.black },
   { id = "notes",     name = "Notes",     icon = "N:", bg = colors.white,     fg = colors.purple },
   { id = "whatsnew",  name = "Changes",   icon = "*!", bg = colors.magenta, fg = colors.white },
   { id = "alerts",    name = "Alerts",    icon = "\4", bg = colors.yellow,    fg = colors.black },
@@ -603,10 +604,10 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.0.0",
+  version = "1.1.0",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
-  apps = { "base", "alerts", "turtles", "map", "chat", "todo", "notes", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "settings" },
+  apps = { "base", "alerts", "turtles", "map", "chat", "todo", "notes", "images", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "settings" },
   services = { "Share", "Timers", "Sounds", "Map", "Updater" },
   extraServices = { "Startapp" },
   defaults = {
@@ -1397,6 +1398,280 @@ while true do
       if sel <= scroll then scroll = sel - 1 elseif sel > scroll + rows then scroll = sel - rows end
     end
     draw()
+  elseif e == "term_resize" then draw()
+  end
+end
+]] },
+  { path = "hollow/apps/images.lua", data = [[
+-- HollowOS Images: import pictures and look at them.
+-- Import: drag a PNG onto this computer's screen (CC: Tweaked uploads it), or paste a web address
+-- (any picture: PNG, JPG, GIF, WebP... it's converted to a PNG of the right size on the way).
+-- Pictures are shown with CC's drawing characters (2 x 3 pixels per character) and the 16
+-- colours that suit each picture best. Also opens .bimg and .nfp (Paint) files.
+local ui, theme = hollow.ui, hollow.theme
+local png = dofile("/hollow/lib/png.lua")
+local picture = dofile("/hollow/lib/picture.lua")
+
+local DIR = "/images"
+local FOLDERS = { "/images", "/downloads" }
+local EXT = { png = true, bimg = true, nfp = true }
+if not fs.exists(DIR) then fs.makeDir(DIR) end
+
+local files, sel, scroll = {}, nil, 0
+local rows, btns = {}, {}
+local viewing = nil   -- the picture being shown, while viewing
+
+local function scan()
+  files = {}
+  for _, d in ipairs(FOLDERS) do
+    if fs.isDir(d) then
+      for _, f in ipairs(fs.list(d)) do
+        local ext = f:match("%.(%w+)$")
+        if ext and EXT[ext:lower()] then
+          local p = fs.combine(d, f)
+          files[#files + 1] = { path = "/" .. p, name = f, size = fs.getSize(p), dir = d }
+        end
+      end
+    end
+  end
+  table.sort(files, function(a, b) return a.name:lower() < b.name:lower() end)
+end
+
+local function sizeText(n)
+  if n >= 1048576 then return string.format("%.1f MB", n / 1048576) end
+  if n >= 1024 then return string.format("%d KB", n / 1024) end
+  return n .. " B"
+end
+
+local function draw()
+  local w, h = term.getSize()
+  theme.apply(term.current())
+  ui.clear(theme.bg)
+  ui.header("Images", #files .. " picture" .. (#files == 1 and "" or "s"))
+  rows = {}
+  local top = 3
+  if #files == 0 then
+    local lines = ui.wrap("No pictures yet. Drag a PNG file onto this computer's screen to import it, or press URL and paste a picture's web address (any kind of picture works).", w - 3)
+    for i, l in ipairs(lines) do ui.text(2, top + i - 1, l, theme.dim, theme.bg) end
+  end
+  local per = h - top - 1
+  scroll = math.max(0, math.min(scroll, math.max(0, #files - per)))
+  for i = 1, per do
+    local f = files[i + scroll]
+    if not f then break end
+    local y = top + i - 1
+    local on = sel == i + scroll
+    local bg = on and theme.accent or theme.bg
+    ui.fill(1, y, w, 1, bg)
+    local right = sizeText(f.size) .. (f.dir ~= DIR and "  " .. f.dir:sub(2) or "")
+    ui.text(2, y, ui.trunc(f.name, w - #right - 4), on and theme.onAccent or theme.text, bg)
+    ui.text(w - #right, y, right, on and theme.onAccent or theme.dim, bg)
+    rows[#rows + 1] = { idx = i + scroll, x = 1, y = y, w = w, h = 1 }
+  end
+  ui.fill(1, h, w, 1, theme.panel)
+  local items = { { id = "url", label = "URL" } }
+  if sel and files[sel] then
+    items[#items + 1] = { id = "view", label = "View", bg = theme.ok, fg = colors.black }
+    items[#items + 1] = { id = "rename", label = "Rename", bg = theme.bar, fg = theme.text }
+    items[#items + 1] = { id = "delete", label = "Delete", bg = theme.bar, fg = theme.err }
+  end
+  btns = ui.buttonRow(2, h, items, w)
+end
+
+-- Let CC know we're still alive during long work; show progress.
+local function progress(text)
+  local w, h = term.getSize()
+  local last = 0
+  return function(frac)
+    if os.clock() - last < 0.25 then return end
+    last = os.clock()
+    if frac then
+      local t = text .. " " .. math.floor(math.min(1, frac) * 100) .. "%"
+      ui.fill(1, h, w, 1, theme.panel)
+      ui.text(2, h, ui.trunc(t, w - 2), theme.moon, theme.panel)
+    end
+    os.queueEvent("hollow_images_tick")
+    os.pullEvent("hollow_images_tick")
+  end
+end
+
+local function readFile(path, binary)
+  local f = fs.open(path, binary and "rb" or "r")
+  if not f then return nil end
+  local d = f.readAll()
+  f.close()
+  return d
+end
+
+-- Paint (.nfp): one character per pixel, a colour digit
+local NFP = "0123456789abcdef"
+local function showNfp(data)
+  local w, h = term.getSize()
+  term.setBackgroundColour(colours.black)
+  term.clear()
+  local y = 1
+  for line in (data .. "\n"):gmatch("([^\n]*)\n") do
+    if y > h then break end
+    local bg = line:gsub("[^0-9a-f]", "f"):sub(1, w)
+    term.setCursorPos(1, y)
+    term.blit(string.rep(" ", #bg), bg, bg)
+    y = y + 1
+  end
+end
+
+-- .bimg (from sanjuuni and others): frames of blit rows, with an optional palette
+local function showBimg(data)
+  local img = textutils.unserialize(data)
+  if type(img) ~= "table" or type(img[1]) ~= "table" then return false end
+  local frame = img[1]
+  local pal = frame.palette or img.palette
+  if pal then
+    for i = 0, 15 do
+      local p = pal[i]
+      if type(p) == "table" then term.setPaletteColour(2 ^ i, p[1], p[2], p[3])
+      elseif type(p) == "number" then term.setPaletteColour(2 ^ i, p) end
+    end
+  end
+  term.setBackgroundColour(colours.black)
+  term.clear()
+  for y, row in ipairs(frame) do
+    term.setCursorPos(1, y)
+    pcall(term.blit, row[1], row[2], row[3])
+  end
+  return true
+end
+
+local function view(f)
+  local w, h = term.getSize()
+  local data = readFile(f.path, true)
+  if not data then ui.alert("Images", "Couldn't open " .. f.name .. "."); return end
+  local ext = f.name:match("%.(%w+)$"):lower()
+  if ext == "nfp" then showNfp(data); viewing = true; return end
+  if ext == "bimg" then
+    if showBimg(data) then viewing = true else ui.alert("Images", "That .bimg file can't be read.") end
+    return
+  end
+  -- PNG: decode to the screen's size (2 x 3 pixels per character), then pick colours
+  local tick = progress("Opening " .. f.name)
+  local pw, ph, r, g, b = png.decode(data, w * 2, h * 3, { yield = tick, bg = { 0, 0, 0 } })
+  if not pw then ui.alert("Images", tostring(ph)); return end
+  local tick2 = progress("Colouring")
+  -- on the computer, keep the top bar's colours (on a monitor the picture gets all 16)
+  local keep = nil
+  if not onMonitor then
+    keep = {}
+    for _, c in ipairs({ theme.bar, theme.text, theme.accent, theme.moon }) do
+      local hex = theme.palette[c]
+      if hex then keep[c] = { math.floor(hex / 65536) % 256, math.floor(hex / 256) % 256, hex % 256 } end
+    end
+  end
+  local pic = picture.render(pw, ph, r, g, b, w, h, function() tick2() end, keep)
+  picture.draw(pic, term.current())
+  viewing = pic
+end
+
+local function fileName(url)
+  local n = url:gsub("[?#].*$", ""):match("([^/]+)$") or "picture"
+  n = n:gsub("%.%w+$", ""):gsub("[^%w%-_ ]", "")
+  if n == "" then n = "picture" end
+  local p, i = fs.combine(DIR, n .. ".png"), 2
+  while fs.exists(p) do p = fs.combine(DIR, n .. "-" .. i .. ".png"); i = i + 1 end
+  return p
+end
+
+local function get(url)
+  local ok, res = pcall(http.get, { url = url, binary = true, headers = { ["User-Agent"] = "HollowOS" } })
+  if not ok or not res then return nil end
+  local d = res.readAll()
+  res.close()
+  return d
+end
+
+local function fromUrl()
+  if not http then ui.alert("Images", "The internet is turned off for computers on this server."); return end
+  local url = ui.prompt("Picture from the web", "The picture's address (Ctrl+V to paste). Any kind of picture works:", "")
+  if not url or url == "" then return end
+  url = url:gsub("%s", "")
+  if not url:match("^https?://") then url = "https://" .. url end
+  local w, h = term.getSize()
+  ui.fill(1, h, w, 1, theme.panel); ui.text(2, h, "Downloading...", theme.moon, theme.panel)
+  -- convert (and shrink) with a free image service, so JPGs, GIFs and huge pictures all work;
+  -- 328 x 243 is as many pixels as the biggest monitor shows
+  local data = get("https://wsrv.nl/?url=" .. textutils.urlEncode(url) .. "&w=328&h=243&fit=inside&output=png&n=1")
+  if not data or not png.isPNG(data) then
+    data = get(url) -- straight from the site (works for PNGs)
+  end
+  if not data then ui.alert("Images", "Couldn't download that picture."); return end
+  if not png.isPNG(data) then ui.alert("Images", "That address isn't a picture HollowOS can read."); return end
+  local path = fileName(url)
+  local f = fs.open(path, "wb"); f.write(data); f.close()
+  hollow.notify("Saved " .. fs.getName(path))
+  scan()
+  for i, x in ipairs(files) do if x.path == "/" .. path or x.path == path then sel = i end end
+end
+
+-- files dragged onto the screen
+local function imported(transfer)
+  local n = 0
+  for _, file in ipairs(transfer.getFiles()) do
+    local name = file.getName():gsub("^.*[/\\]", "")
+    local ext = (name:match("%.(%w+)$") or ""):lower()
+    if EXT[ext] then
+      local path = fs.combine(DIR, name)
+      local i = 2
+      while fs.exists(path) do path = fs.combine(DIR, name:gsub("(%.%w+)$", "-" .. i .. "%1")); i = i + 1 end
+      local out = fs.open(path, "wb")
+      out.write(file.readAll())
+      out.close()
+      n = n + 1
+    else
+      hollow.notify(name .. ": only PNG, .bimg and .nfp files", 4)
+    end
+    file.close()
+  end
+  if n > 0 then hollow.notify("Imported " .. n .. " picture" .. (n == 1 and "" or "s")) end
+  scan()
+end
+
+local function act(id)
+  local f = sel and files[sel]
+  if id == "url" then fromUrl()
+  elseif id == "view" and f then view(f)
+  elseif id == "rename" and f then
+    local n = ui.prompt("Rename", "New name:", f.name:gsub("%.%w+$", ""))
+    if n and n ~= "" then
+      local to = fs.combine(f.dir, n:gsub("[^%w%-_ ]", "") .. "." .. f.name:match("%.(%w+)$"))
+      if fs.exists(to) then ui.alert("Rename", "There's already a file called that.")
+      else fs.move(f.path, to); scan() end
+    end
+  elseif id == "delete" and f then
+    if ui.confirm("Delete", "Delete " .. f.name .. "?", "Delete", true) then fs.delete(f.path); sel = nil; scan() end
+  end
+end
+
+scan()
+draw()
+while true do
+  local e, a, x, y = os.pullEvent()
+  if viewing then
+    -- any click or key goes back to the list
+    if e == "mouse_click" or e == "key" or e == "monitor_touch" then
+      viewing = nil
+      draw()
+    elseif e == "term_resize" then viewing = nil; draw() end
+  elseif e == "file_transfer" then imported(a); draw()
+  elseif e == "mouse_click" then
+    local id = ui.hitAny(btns, x, y)
+    if id then act(id); if not viewing then draw() end
+    else
+      for _, r in ipairs(rows) do
+        if ui.hit(r, x, y) then
+          if sel == r.idx then view(files[sel]) else sel = r.idx end
+        end
+      end
+      if not viewing then draw() end
+    end
+  elseif e == "mouse_scroll" then scroll = math.max(0, scroll + a); draw()
   elseif e == "term_resize" then draw()
   end
 end
@@ -2563,6 +2838,15 @@ end
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.1.0",
+    summary = "Images on the pocket, plus every fix from HollowOS 1.21.0.",
+    added = {
+      { "Images", "Import pictures (drag a PNG onto the screen, or paste a picture's web address) and view them in colour." },
+    },
+    changed = {},
+    removed = {},
+  },
+  {
     version = "1.0.0",
     summary = "HollowOS for the Advanced Ender Pocket Computer: your whole base in your pocket.",
     added = {
@@ -3040,6 +3324,495 @@ end
 
 return M
 ]] },
+  { path = "hollow/lib/picture.lua", data = [[
+-- HollowOS picture drawing: turns RGB pixels into the best picture a CC screen can show.
+-- Each character cell shows 2 x 3 "pixels" (CC's drawing characters), and the screen's 16 colours
+-- are swapped for the 16 that suit the picture best. picture.render() gives blit rows and a palette.
+
+local picture = {}
+
+-- Median cut: the 16 colours that best cover the picture.
+local function palette16(r, g, b, n, yield, want)
+  want = want or 16
+  local idx = {}
+  local step = math.max(1, math.floor(n / 6000)) -- a sample is plenty
+  for i = 1, n, step do idx[#idx + 1] = i end
+  local boxes = { idx }
+  while #boxes < want do
+    -- split the box with the widest colour range
+    local best, bestRange, bestCh = nil, -1, nil
+    for bi, box in ipairs(boxes) do
+      if #box > 1 then
+        local mins, maxs = { 255, 255, 255 }, { 0, 0, 0 }
+        for _, i in ipairs(box) do
+          local c = { r[i], g[i], b[i] }
+          for k = 1, 3 do
+            if c[k] < mins[k] then mins[k] = c[k] end
+            if c[k] > maxs[k] then maxs[k] = c[k] end
+          end
+        end
+        for k = 1, 3 do
+          local range = maxs[k] - mins[k]
+          if range > bestRange then best, bestRange, bestCh = bi, range, k end
+        end
+      end
+    end
+    if not best or bestRange <= 0 then break end
+    local box = table.remove(boxes, best)
+    local ch = ({ r, g, b })[bestCh]
+    table.sort(box, function(x, y) return ch[x] < ch[y] end)
+    local half = math.floor(#box / 2)
+    local a, c = {}, {}
+    for i = 1, #box do if i <= half then a[#a + 1] = box[i] else c[#c + 1] = box[i] end end
+    boxes[#boxes + 1] = a
+    boxes[#boxes + 1] = c
+    yield()
+  end
+  local pal = {}
+  for _, box in ipairs(boxes) do
+    local sr, sg, sb = 0, 0, 0
+    for _, i in ipairs(box) do sr, sg, sb = sr + r[i], sg + g[i], sb + b[i] end
+    local k = math.max(1, #box)
+    pal[#pal + 1] = { sr / k, sg / k, sb / k }
+  end
+  while #pal < want do pal[#pal + 1] = { 0, 0, 0 } end
+  return pal
+end
+
+local function nearest(pal, R, G, B)
+  local best, bd = 1, math.huge
+  for i = 1, 16 do
+    local p = pal[i]
+    local dr, dg, db = R - p[1], G - p[2], B - p[3]
+    local d = dr * dr * 3 + dg * dg * 4 + db * db * 2
+    if d < bd then best, bd = i, d end
+  end
+  return best
+end
+
+local HEX = "0123456789abcdef"
+
+-- render(w, h, r, g, b, cols, rows, yield, keep) -> { rows = { {text, fg, bg}, ... }, palette = { [i] = {r,g,b} },
+-- x, y offsets to centre it }. The picture is fitted into cols x rows character cells.
+-- keep: { [colour] = {r, g, b} } colours to leave as they are (the top bar's); the picture uses
+-- them too, and picks the rest.
+function picture.render(w, h, r, g, b, cols, rows, yield, keep)
+  yield = yield or function() end
+  -- fit (keeping its shape: a pixel here is about square) and scale with nearest neighbour
+  local pw, ph = cols * 2, rows * 3
+  local s = math.min(pw / w, ph / h)
+  local tw, th = math.max(2, math.floor(w * s)), math.max(3, math.floor(h * s))
+  tw, th = tw - tw % 2, th - th % 3
+  local R, G, B = {}, {}, {}
+  for y = 0, th - 1 do
+    local sy = math.min(h - 1, math.floor(y * h / th)) * w
+    for x = 0, tw - 1 do
+      local i = sy + math.min(w - 1, math.floor(x * w / tw)) + 1
+      local k = y * tw + x + 1
+      R[k], G[k], B[k] = r[i], g[i], b[i]
+    end
+  end
+  yield()
+  local kept, nKeep = {}, 0
+  for c, rgb in pairs(keep or {}) do
+    local slot = math.floor(math.log(c) / math.log(2) + 0.5) + 1
+    kept[slot] = rgb; nKeep = nKeep + 1
+  end
+  local picked = palette16(R, G, B, tw * th, yield, 16 - nKeep)
+  local pal, k = {}, 1
+  for slot = 1, 16 do
+    if kept[slot] then pal[slot] = kept[slot]
+    else pal[slot] = picked[k]; k = k + 1 end
+  end
+  -- each pixel's colour
+  local P = {}
+  for k = 1, tw * th do
+    P[k] = nearest(pal, R[k], G[k], B[k])
+    if k % 4000 == 0 then yield() end
+  end
+  -- each 2 x 3 cell: its two main colours, then which pixels take which
+  local out = {}
+  local cw, chh = tw / 2, th / 3
+  for cy = 0, chh - 1 do
+    local text, fg, bg = {}, {}, {}
+    for cx = 0, cw - 1 do
+      local px = {}
+      for dy = 0, 2 do
+        for dx = 0, 1 do
+          px[#px + 1] = P[(cy * 3 + dy) * tw + cx * 2 + dx + 1]
+        end
+      end
+      local count = {}
+      for _, c in ipairs(px) do count[c] = (count[c] or 0) + 1 end
+      local c1, c2, n1, n2 = px[6], nil, -1, -1
+      for c, n in pairs(count) do
+        if n > n1 then c2, n2 = c1, n1; c1, n1 = c, n
+        elseif n > n2 then c2, n2 = c, n end
+      end
+      if not c2 or n2 <= 0 then c2 = c1 end
+      -- pixels in other colours go to whichever of the two is closer
+      local bits = {}
+      for i, c in ipairs(px) do
+        if c == c1 then bits[i] = 1
+        elseif c == c2 then bits[i] = 0
+        else
+          local p, a1, a2 = pal[c], pal[c1], pal[c2]
+          local d1 = (p[1] - a1[1]) ^ 2 + (p[2] - a1[2]) ^ 2 + (p[3] - a1[3]) ^ 2
+          local d2 = (p[1] - a2[1]) ^ 2 + (p[2] - a2[2]) ^ 2 + (p[3] - a2[3]) ^ 2
+          bits[i] = d1 <= d2 and 1 or 0
+        end
+      end
+      -- the drawing characters can't light the bottom-right pixel: make it the background
+      local f, bk = c1, c2
+      if bits[6] == 1 then
+        for i = 1, 6 do bits[i] = 1 - bits[i] end
+        f, bk = c2, c1
+      end
+      local v = 0
+      for i = 1, 5 do if bits[i] == 1 then v = v + 2 ^ (i - 1) end end
+      text[#text + 1] = string.char(128 + v)
+      fg[#fg + 1] = HEX:sub(f, f)
+      bg[#bg + 1] = HEX:sub(bk, bk)
+    end
+    out[#out + 1] = { table.concat(text), table.concat(fg), table.concat(bg) }
+    if cy % 4 == 0 then yield() end
+  end
+  return {
+    rows = out, palette = pal, kept = kept, cols = cw, lines = chh,
+    x = math.floor((cols - cw) / 2) + 1, y = math.floor((rows - chh) / 2) + 1,
+  }
+end
+
+-- Draw a rendered picture on t (the current terminal if nil), with its palette.
+function picture.draw(pic, t, bgIndex)
+  t = t or term.current()
+  for i = 1, 16 do
+    local p = pic.palette[i]
+    if not (pic.kept and pic.kept[i]) then
+      t.setPaletteColour(2 ^ (i - 1), p[1] / 255, p[2] / 255, p[3] / 255)
+    end
+  end
+  -- the darkest colour fills around the picture
+  local dark, dv = 1, math.huge
+  for i = 1, 16 do
+    local p = pic.palette[i]
+    local v = p[1] + p[2] + p[3]
+    if v < dv then dark, dv = i, v end
+  end
+  t.setBackgroundColour(2 ^ (dark - 1))
+  t.clear()
+  for i, row in ipairs(pic.rows) do
+    t.setCursorPos(pic.x, pic.y + i - 1)
+    t.blit(row[1], row[2], row[3])
+  end
+  return 2 ^ (dark - 1)
+end
+
+return picture
+]] },
+  { path = "hollow/lib/png.lua", data = [=[
+-- HollowOS PNG decoder: inflate + PNG, in plain Lua, streaming.
+-- png.decode(data, tw, th, opts) reads a PNG (a string) and shrinks it to fit tw x th pixels as it
+-- goes (row by row, so even big images don't need much memory). Returns w, h and r, g, b tables
+-- (index = y * w + x + 1, values 0-255), or nil and an error. opts.yield is called now and then
+-- (CC stops programs that run too long without yielding); opts.bg is the colour behind transparency.
+
+local band, bor, rshift, lshift = bit32.band, bit32.bor, bit32.rshift, bit32.lshift
+local byte, char = string.byte, string.char
+
+local png = {}
+
+-- Inflate (RFC 1951) -------------------------------------------------------------------
+
+local LBASE = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 }
+local LEXT = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 }
+local DBASE = { 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577 }
+local DEXT = { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 }
+local CLORDER = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 }
+
+-- A Huffman table as a lookup: code bits (read LSB first) -> symbol, for every length.
+local function huffman(lengths, n)
+  local count = {}
+  for i = 0, 15 do count[i] = 0 end
+  for i = 0, n - 1 do count[lengths[i] or 0] = count[lengths[i] or 0] + 1 end
+  count[0] = 0
+  local nextCode, code = {}, 0
+  for bits = 1, 15 do
+    code = lshift(code + count[bits - 1], 1)
+    nextCode[bits] = code
+  end
+  -- map: [len] = { [reversed code] = symbol }
+  local map, maxLen = {}, 0
+  for sym = 0, n - 1 do
+    local len = lengths[sym] or 0
+    if len > 0 then
+      local c = nextCode[len]
+      nextCode[len] = c + 1
+      local r = 0
+      for _ = 1, len do r = bor(lshift(r, 1), band(c, 1)); c = rshift(c, 1) end
+      map[len] = map[len] or {}
+      map[len][r] = sym
+      if len > maxLen then maxLen = len end
+    end
+  end
+  return { map = map, max = maxLen }
+end
+
+local fixedLit, fixedDist
+local function fixedTables()
+  if fixedLit then return fixedLit, fixedDist end
+  local l = {}
+  for i = 0, 143 do l[i] = 8 end
+  for i = 144, 255 do l[i] = 9 end
+  for i = 256, 279 do l[i] = 7 end
+  for i = 280, 287 do l[i] = 8 end
+  fixedLit = huffman(l, 288)
+  local d = {}
+  for i = 0, 29 do d[i] = 5 end
+  fixedDist = huffman(d, 30)
+  return fixedLit, fixedDist
+end
+
+-- inflate(data, start, sink, yield): sink(byteValue) for every output byte.
+local function inflate(data, start, sink, yield)
+  local pos, bitbuf, bitcnt = start, 0, 0
+  local len = #data
+  local function bits(n)
+    while bitcnt < n do
+      if pos > len then error("the image data ends too early", 0) end
+      bitbuf = bitbuf + lshift(byte(data, pos), bitcnt)
+      pos = pos + 1
+      bitcnt = bitcnt + 8
+    end
+    local v = band(bitbuf, lshift(1, n) - 1)
+    bitbuf = rshift(bitbuf, n)
+    bitcnt = bitcnt - n
+    return v
+  end
+  local function decode(h)
+    local code, l = 0, 0
+    local map = h.map
+    while l < h.max do
+      code = code + lshift(bits(1), l)
+      l = l + 1
+      local m = map[l]
+      if m then
+        local s = m[code]
+        if s then return s end
+      end
+    end
+    error("bad compressed data", 0)
+  end
+  -- the 32 KiB window for back-references
+  local win, wpos = {}, 0
+  local count = 0
+  local function out(b)
+    win[wpos] = b
+    wpos = band(wpos + 1, 32767)
+    sink(b)
+    count = count + 1
+    if count >= 20000 then count = 0; yield() end
+  end
+  repeat
+    local final = bits(1)
+    local kind = bits(2)
+    if kind == 0 then
+      bitbuf, bitcnt = 0, 0
+      local n = byte(data, pos) + byte(data, pos + 1) * 256
+      pos = pos + 4
+      for i = 0, n - 1 do out(byte(data, pos + i)) end
+      pos = pos + n
+    else
+      local lit, dist
+      if kind == 1 then lit, dist = fixedTables()
+      elseif kind == 2 then
+        local hlit, hdist, hclen = bits(5) + 257, bits(5) + 1, bits(4) + 4
+        local cl = {}
+        for i = 1, hclen do cl[CLORDER[i]] = bits(3) end
+        local clh = huffman(cl, 19)
+        local lens, i = {}, 0
+        while i < hlit + hdist do
+          local sym = decode(clh)
+          if sym < 16 then lens[i] = sym; i = i + 1
+          elseif sym == 16 then
+            local prev = lens[i - 1] or 0
+            for _ = 1, 3 + bits(2) do lens[i] = prev; i = i + 1 end
+          elseif sym == 17 then
+            for _ = 1, 3 + bits(3) do lens[i] = 0; i = i + 1 end
+          else
+            for _ = 1, 11 + bits(7) do lens[i] = 0; i = i + 1 end
+          end
+        end
+        local ll, dl = {}, {}
+        for j = 0, hlit - 1 do ll[j] = lens[j] end
+        for j = 0, hdist - 1 do dl[j] = lens[hlit + j] end
+        lit, dist = huffman(ll, hlit), huffman(dl, hdist)
+      else
+        error("bad compressed data", 0)
+      end
+      while true do
+        local sym = decode(lit)
+        if sym < 256 then out(sym)
+        elseif sym == 256 then break
+        else
+          sym = sym - 257
+          local length = LBASE[sym + 1] + bits(LEXT[sym + 1])
+          local ds = decode(dist)
+          local d = DBASE[ds + 1] + bits(DEXT[ds + 1])
+          local from = band(wpos - d, 32767)
+          for _ = 1, length do
+            out(win[from])
+            from = band(from + 1, 32767)
+          end
+        end
+      end
+    end
+  until final == 1
+end
+png.inflate = inflate
+
+-- PNG ------------------------------------------------------------------------------------
+
+local function u32(s, i)
+  local a, b, c, d = byte(s, i, i + 3)
+  return ((a * 256 + b) * 256 + c) * 256 + d
+end
+
+function png.isPNG(data) return data:sub(1, 8) == "\137PNG\r\n\26\n" end
+
+function png.size(data)
+  if not png.isPNG(data) then return nil end
+  return u32(data, 17), u32(data, 21)
+end
+
+function png.decode(data, tw, th, opts)
+  opts = opts or {}
+  local yield = opts.yield or function() end
+  local bgR, bgG, bgB = (opts.bg or { 22, 20, 43 })[1], (opts.bg or { 22, 20, 43 })[2], (opts.bg or { 22, 20, 43 })[3]
+  if not png.isPNG(data) then return nil, "That isn't a PNG image" end
+  local pos = 9
+  local W, H, depth, ctype, interlace
+  local plte, trns = nil, nil
+  local idat = {}
+  while pos <= #data do
+    local clen = u32(data, pos)
+    local ctyp = data:sub(pos + 4, pos + 7)
+    local body = data:sub(pos + 8, pos + 7 + clen)
+    if ctyp == "IHDR" then
+      W, H = u32(body, 1), u32(body, 5)
+      depth, ctype, interlace = byte(body, 9), byte(body, 10), byte(body, 13)
+    elseif ctyp == "PLTE" then plte = body
+    elseif ctyp == "tRNS" then trns = body
+    elseif ctyp == "IDAT" then idat[#idat + 1] = body
+    elseif ctyp == "IEND" then break end
+    pos = pos + 12 + clen
+  end
+  if not W then return nil, "The PNG has no header" end
+  if interlace ~= 0 then return nil, "Interlaced PNGs aren't supported (save it again without interlacing)" end
+  local channels = ({ [0] = 1, [2] = 3, [3] = 1, [4] = 2, [6] = 4 })[ctype]
+  if not channels then return nil, "Unknown PNG colour type" end
+  local bpp = math.max(1, math.floor(channels * depth / 8))   -- bytes per pixel, for filtering
+  local stride = math.ceil(W * channels * depth / 8)          -- bytes per row
+  local zdata = table.concat(idat)
+
+  -- the size to shrink to, keeping the shape
+  local scale = math.min(tw / W, th / H, 1)
+  local ow, oh = math.max(1, math.floor(W * scale + 0.5)), math.max(1, math.floor(H * scale + 0.5))
+  local sr, sg, sb, sn = {}, {}, {}, {}
+  for i = 1, ow * oh do sr[i], sg[i], sb[i], sn[i] = 0, 0, 0, 0 end
+  local colOut = {}
+  for x = 0, W - 1 do colOut[x] = math.min(ow - 1, math.floor(x * ow / W)) end
+
+  local prev, cur = {}, {}
+  for i = 1, stride do prev[i] = 0 end
+  local row, inRow, filter = 0, -1, 0  -- inRow -1: next byte is the filter type
+  local maxv = lshift(1, depth) - 1
+
+  local function sample(i)
+    -- value of sample i (0-based) in the current row, for depths below 8
+    if depth == 8 then return cur[i + 1] end
+    if depth == 16 then return cur[i * 2 + 1] end
+    local bitpos = i * depth
+    local b = cur[math.floor(bitpos / 8) + 1]
+    local shift = 8 - depth - (bitpos % 8)
+    return band(rshift(b, shift), maxv)
+  end
+
+  local function finishRow()
+    local oy = math.min(oh - 1, math.floor(row * oh / H))
+    local base = oy * ow
+    for x = 0, W - 1 do
+      local r, g, b, a
+      if ctype == 2 then
+        r, g, b, a = sample(x * 3), sample(x * 3 + 1), sample(x * 3 + 2), 255
+      elseif ctype == 6 then
+        r, g, b, a = sample(x * 4), sample(x * 4 + 1), sample(x * 4 + 2), sample(x * 4 + 3)
+      elseif ctype == 0 then
+        local v = sample(x)
+        if depth < 8 then v = math.floor(v * 255 / maxv) end
+        r, g, b, a = v, v, v, 255
+      elseif ctype == 4 then
+        local v = sample(x * 2)
+        r, g, b, a = v, v, v, sample(x * 2 + 1)
+      else -- palette
+        local p = sample(x)
+        r, g, b = byte(plte, p * 3 + 1) or 0, byte(plte, p * 3 + 2) or 0, byte(plte, p * 3 + 3) or 0
+        a = trns and byte(trns, p + 1) or 255
+      end
+      if a < 255 then
+        r = math.floor((r * a + bgR * (255 - a)) / 255)
+        g = math.floor((g * a + bgG * (255 - a)) / 255)
+        b = math.floor((b * a + bgB * (255 - a)) / 255)
+      end
+      local k = base + colOut[x] + 1
+      sr[k] = sr[k] + r; sg[k] = sg[k] + g; sb[k] = sb[k] + b; sn[k] = sn[k] + 1
+    end
+    prev, cur = cur, prev
+    row = row + 1
+    if row % 8 == 0 then yield(row / H) end
+  end
+
+  local function sink(v)
+    if row >= H then return end
+    if inRow < 0 then
+      filter = v
+      inRow = 0
+      return
+    end
+    inRow = inRow + 1
+    local i = inRow
+    local a = i > bpp and cur[i - bpp] or 0
+    local up = prev[i]
+    if filter == 1 then v = band(v + a, 255)
+    elseif filter == 2 then v = band(v + up, 255)
+    elseif filter == 3 then v = band(v + math.floor((a + up) / 2), 255)
+    elseif filter == 4 then
+      local c = i > bpp and prev[i - bpp] or 0
+      local p = a + up - c
+      local pa, pb, pc = math.abs(p - a), math.abs(p - up), math.abs(p - c)
+      local pr = (pa <= pb and pa <= pc) and a or (pb <= pc and up or c)
+      v = band(v + pr, 255)
+    end
+    cur[i] = v
+    if inRow == stride then
+      finishRow()
+      inRow = -1
+    end
+  end
+
+  -- zlib wrapper: 2 header bytes, then deflate
+  local ok, err = pcall(inflate, zdata, 3, sink, function() yield(row / H) end)
+  if not ok then return nil, err end
+  for i = 1, ow * oh do
+    local n = sn[i]
+    if n > 0 then sr[i], sg[i], sb[i] = sr[i] / n, sg[i] / n, sb[i] / n
+    else sr[i], sg[i], sb[i] = bgR, bgG, bgB end
+  end
+  return ow, oh, sr, sg, sb
+end
+
+return png
+]=] },
   { path = "hollow/lib/sha256.lua", data = [[
 -- Pure-Lua SHA-256 (uses CC: Tweaked's bit32). Used to store passwords as salted hashes.
 
@@ -3722,6 +4495,7 @@ return function(env)
       focused.win.redraw()
     else
       for _, p in ipairs(procs) do p.win.setVisible(false) end
+      theme.apply(native) -- an app (like Images) may have changed the colours
       drawDesktop()
     end
     drawMenu()
