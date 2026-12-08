@@ -1,6 +1,23 @@
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.3.0",
+    summary = "A new desktop layout: live status chips along the bottom, a quick panel on the clock, and a desktop you can arrange yourself.",
+    added = {
+      { "Status chips", "The bottom of the desktop shows what's connected at a glance: LOCKDOWN, the Stargate (idle, dialing, open, incoming), power %, storage (OK or how many items are low), the colony (or RAID) and running timers. They update every second; click one to open its app." },
+      { "Quick panel", "Click the clock: sounds on or off, Quiet mode, the accent colour, Alerts, Settings, Lock, Restart and Shut down, all in one place." },
+      { "Quiet mode", "Alerts still go in the list (and the badge still counts them), but they don't pop up over the bar or chime." },
+      { "Arrange the desktop", "Right-click an app's tile to open it, move it left or right, move it to the front, or hide it. Hidden apps stay in the Hollow menu, and the menu gets an Unhide entry to bring them back." },
+    },
+    changed = {
+      { "Desktop bottom row", "The page arrows and your name moved to the right, to make room for the status chips." },
+      { "Clock", "Clicking the clock while a pop-up is showing closes the pop-up and opens the quick panel." },
+    },
+    removed = {
+      { "Signed in as", "The bottom row shows just your name now." },
+    },
+  },
+  {
     version = "1.2.2",
     summary = "Hollywood stops flashing on monitors.",
     added = {},

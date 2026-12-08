@@ -21,6 +21,7 @@ local CHIME = { { "chime", 12, 0.2 }, { "chime", 19, 0 } }
 local queue = {}
 local function play(tune)
   if cfg.sounds == false then return end
+  if cfg.quiet and tune == CHIME then return end -- Quiet mode (the quick panel): no chimes
   if #speakers() == 0 then return end
   for _, n in ipairs(tune) do queue[#queue + 1] = n end
   os.queueEvent("hollow_sound")

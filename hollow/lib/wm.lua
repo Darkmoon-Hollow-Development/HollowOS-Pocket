@@ -14,6 +14,27 @@ return function(env)
     return out
   end
   local apps = allApps
+  -- the desktop's own order and hidden apps (right-click a tile to change them)
+  local function deskCfg()
+    local c = hollow.config
+    c.desktop = c.desktop or {}
+    c.desktop.order = c.desktop.order or {}
+    c.desktop.hidden = c.desktop.hidden or {}
+    return c.desktop
+  end
+  local function desktopApps(includeHidden)
+    local d = deskCfg()
+    local list, byId, out, used = visibleApps(), {}, {}, {}
+    for _, a in ipairs(list) do byId[a.id] = a end
+    for _, id in ipairs(d.order) do
+      if byId[id] and not used[id] then out[#out + 1] = byId[id]; used[id] = true end
+    end
+    for _, a in ipairs(list) do if not used[a.id] then out[#out + 1] = a end end
+    if includeHidden then return out end
+    local shown = {}
+    for _, a in ipairs(out) do if not d.hidden[a.id] then shown[#shown + 1] = a end end
+    return shown
+  end
   local real = env.display or term.native()
   local W, H = real.getSize()
   -- draw everything off-screen and show it in one go each time round the loop: no flicker
@@ -27,7 +48,8 @@ return function(env)
   local focused = nil  -- nil = desktop
   local menu = nil
   local tabRects, menuBtn, desktopTiles = {}, nil, {}
-  local updateBtn, noticeBtn = nil, nil
+  local statusChips = {}
+  local updateBtn, noticeBtn, clockBtn = nil, nil, nil
   hollow.notices = hollow.notices or { list = {}, unread = 0 }
   local toast, toastTimer
   local clockTimer
@@ -51,7 +73,7 @@ return function(env)
     else ui.text(1, 1, label, theme.onAccent, theme.accent) end
 
     local right
-    updateBtn, noticeBtn = nil, nil
+    updateBtn, noticeBtn, clockBtn = nil, nil, nil
     local updateReady = hollow.updater and hollow.updater.ready
     if toast then right = " " .. toast .. " "
     elseif updateReady then right = W >= 40 and " Restart to update " or " Update "
@@ -100,7 +122,9 @@ return function(env)
       ui.text(rx, 1, right, theme.onAccent, theme.accent)
       updateBtn = { x = rx, y = 1, w = #right, h = 1 }
     else
-      ui.text(rx, 1, right, alert and theme.err or (toast and theme.moon or theme.text), theme.bar)
+      local open = menu and menu.quick
+      ui.text(rx, 1, right, alert and theme.err or (toast and theme.moon or theme.text), open and theme.panel or theme.bar)
+      clockBtn = { x = rx, y = 1, w = #right, h = 1 }
     end
     if #badge > 0 and bx > menuBtn.w + 1 then
       ui.text(bx, 1, badge, colors.black, colors.yellow)
@@ -119,8 +143,53 @@ return function(env)
     end
   end
 
+  -- the short status chips along the bottom of the desktop
+  function wm.statusChips()
+    local out = {}
+    local function add(text, fg, bg, app) out[#out + 1] = { text = text, fg = fg, bg = bg, app = app } end
+    local sec = hollow.security
+    if sec and sec.locked then add("LOCKDOWN", colors.white, theme.err, "security") end
+    local g = hollow.sgc
+    if g and g.state then
+      local s = g.state
+      if s.incoming then add("Gate: incoming", colors.white, theme.err, "stargate")
+      elseif s.dialing then add("Gate: dialing", colors.black, colors.yellow, "stargate")
+      elseif s.open then add("Gate: open", colors.black, colors.lightBlue, "stargate")
+      else add("Gate: idle", theme.text, theme.panel, "stargate") end
+    end
+    local pw = hollow.power
+    if pw and pw.capacity and pw.capacity > 0 then
+      local f = pw.stored / pw.capacity
+      add("Power " .. math.floor(f * 100 + 0.5) .. "%", colors.black, f < 0.15 and theme.err or (f < 0.4 and colors.yellow or theme.ok), "power")
+    end
+    local rs = hollow.storage
+    if rs and rs.updated and not rs.err then
+      local low = 0
+      for _ in pairs(rs.low or {}) do low = low + 1 end
+      if low > 0 then add("Storage: " .. low .. " low", colors.black, colors.orange, "storage")
+      else add("Storage ok", theme.text, theme.panel, "storage") end
+    end
+    local col = hollow.colony
+    if col and col.name and not col.err then
+      if col.underRaid or col.underAttack then add("RAID", colors.white, theme.err, "colony")
+      else add("Colony " .. (col.amount or 0) .. "/" .. (col.max or 0), theme.text, theme.panel, "colony") end
+    end
+    local rd = hollow.radar
+    if rd and rd.radars and #rd.radars > 0 then
+      local n = #rd.list
+      add("Radar " .. n, n > 0 and colors.black or theme.text, n > 0 and colors.lime or theme.panel, "radar")
+    end
+    local tm = hollow.timers
+    if tm and tm.list then
+      local n = 0
+      for _, t in ipairs(tm.list()) do if t.endsAt and tm.remaining(t) > 0 then n = n + 1 end end
+      if n > 0 then add("Timers " .. n, colors.black, colors.cyan, "timers") end
+    end
+    return out
+  end
+
   local function drawDesktop()
-    local apps = visibleApps()
+    local apps = desktopApps()
     local prev = term.redirect(native)
     ui.fill(1, 2, W, H - 1, theme.bg)
     for _, s in ipairs(stars) do
@@ -168,19 +237,32 @@ return function(env)
       end
     end
 
-    local brand = "Darkmoon Hollow"
     local name = hollow.user and hollow.user() or hollow.config.user
-    local who = name and ("signed in as " .. name) or ""
+    local who = name and ("\2 " .. name) or ""
     desktopNav = nil
+    statusChips = {}
+    -- bottom row: status chips on the left; page arrows and who's signed in on the right
     local nav = pages > 1 and (" \17 " .. desktopPage .. "/" .. pages .. " \16 ") or ""
-    if W >= #brand + #who + #nav + 4 then
-      ui.text(2, H, brand, theme.dim, theme.bg)
-      ui.text(W - #who, H, who, theme.dim, theme.bg)
-    end
+    if #who > 0 and W < 30 + #who then who = "" end
+    local rx = W - #who + 1
+    if #who > 0 then ui.text(rx, H, who, theme.dim, theme.bg); rx = rx - 1 end
     if #nav > 0 then
-      local nx = math.floor((W - #nav) / 2) + 1
+      local nx = rx - #nav
       ui.text(nx, H, nav, theme.onAccent, theme.accent)
       desktopNav = { prev = { x = nx, y = H, w = 3, h = 1 }, next = { x = nx + #nav - 3, y = H, w = 3, h = 1 } }
+      rx = nx - 1
+    end
+    -- live status of what's connected, as chips; click one to open its app
+    local x = 2
+    local limit = rx - 1
+    local chips = wm.statusChips()
+    if #chips == 0 and limit - x >= 15 then ui.text(x, H, "Darkmoon Hollow", theme.dim, theme.bg) end
+    for _, c in ipairs(chips) do
+      local t = " " .. c.text .. " "
+      if x + #t - 1 > limit then break end
+      ui.text(x, H, t, c.fg, c.bg)
+      statusChips[#statusChips + 1] = { x = x, y = H, w = #t, h = 1, app = c.app }
+      x = x + #t + 1
     end
     term.redirect(prev)
   end
@@ -393,6 +475,7 @@ return function(env)
     while #n.list > 100 do table.remove(n.list) end
     if important then n.unread = n.unread + 1 end
     os.queueEvent("hollow_notices")
+    if hollow.config.quiet then os.queueEvent("hollow_notices"); drawBar(); return end -- Quiet mode: listed, no pop-up
     toast = msg
     toastTimer = os.startTimer(seconds or 3)
     drawBar()
@@ -414,6 +497,9 @@ return function(env)
     end
     if q == "" then
       actions[#actions + 1] = { label = "Desktop", action = "desktop" }
+      local hidden = 0
+      for _ in pairs(deskCfg().hidden) do hidden = hidden + 1 end
+      if hidden > 0 then actions[#actions + 1] = { label = "Unhide " .. hidden .. " app" .. (hidden == 1 and "" or "s"), action = "unhide" } end
       actions[#actions + 1] = { label = "Lock", action = "lock" }
       actions[#actions + 1] = { label = "Restart", action = "reboot", color = theme.warn }
       actions[#actions + 1] = { label = "Shut down", action = "shutdown", color = theme.err }
@@ -466,14 +552,87 @@ return function(env)
     wm.redraw()
   end
 
+  -- the quick panel, from the clock
+  local function openQuick()
+    local cfg = hollow.config
+    local pw = math.min(W, 24)
+    local x = W - pw + 1
+    local items = {}
+    local function add(it) it.x, it.y, it.w = x, 2 + #items, pw; items[#items + 1] = it end
+    add({ label = "Day " .. os.day() .. ", " .. textutils.formatTime(os.time(), false), inert = true, color = theme.moon })
+    add({ sep = true })
+    add({ label = "Sounds: " .. (cfg.sounds == false and "off" or "on"), action = "q_sounds" })
+    add({ label = "Quiet mode: " .. (cfg.quiet and "on" or "off"), action = "q_quiet", color = cfg.quiet and theme.warn or nil })
+    local accentName = theme.accentId
+    for _, a in ipairs(theme.accents) do if a.id == theme.accentId then accentName = a.label end end
+    add({ label = "Colour: " .. tostring(accentName), action = "q_accent" })
+    local unread = hollow.notices.unread
+    add({ label = "Alerts" .. (unread > 0 and (" (" .. unread .. " new)") or ""), action = "q_alerts" })
+    add({ label = "Settings", action = "q_settings" })
+    add({ sep = true })
+    add({ label = "Lock", action = "lock" })
+    add({ label = "Restart", action = "reboot", color = theme.warn })
+    add({ label = "Shut down", action = "shutdown", color = theme.err })
+    menu = { items = items, x = x, y = 2, w = pw, h = #items, quick = true }
+    wm.redraw()
+  end
+
+  -- right-click a desktop tile
+  local function openTileMenu(app, tx, ty)
+    local mw = 18
+    local items = {}
+    local x = math.max(1, math.min(tx, W - mw + 1))
+    local list = { { label = app.name, inert = true, color = theme.moon }, { label = "Open", action = "t_open" },
+      { label = "Move left", action = "t_left" }, { label = "Move right", action = "t_right" },
+      { label = "Move to front", action = "t_front" }, { label = "Hide", action = "t_hide", color = theme.warn } }
+    local y = math.min(ty, H - #list + 1)
+    for i, it in ipairs(list) do it.x, it.y, it.w, it.appId = x, y + i - 1, mw, app.id; items[i] = it end
+    menu = { items = items, x = x, y = y, w = mw, h = #items, tile = true }
+    wm.redraw()
+  end
+
+  local function moveTile(id, how)
+    local d = deskCfg()
+    local ids = {}
+    for _, a in ipairs(desktopApps(true)) do ids[#ids + 1] = a.id end
+    local i
+    for k, v in ipairs(ids) do if v == id then i = k end end
+    if not i then return end
+    if how == "left" and i > 1 then ids[i], ids[i - 1] = ids[i - 1], ids[i]
+    elseif how == "right" and i < #ids then ids[i], ids[i + 1] = ids[i + 1], ids[i]
+    elseif how == "front" then table.remove(ids, i); table.insert(ids, 1, id) end
+    d.order = ids
+    hollow.saveConfig()
+  end
+
   local function closeMenu()
     menu = nil
     menuFilter = ""
     wm.redraw()
   end
 
-  local function doAction(action)
-    if action == "desktop" then focus(nil)
+  local function doAction(action, it)
+    local cfg = hollow.config
+    if action == "q_sounds" then cfg.sounds = (cfg.sounds == false); hollow.saveConfig(); openQuick()
+    elseif action == "q_quiet" then
+      cfg.quiet = not cfg.quiet or nil; hollow.saveConfig(); openQuick()
+    elseif action == "q_accent" then
+      local list, nxt = theme.accents, 1
+      for i, a in ipairs(list) do if a.id == theme.accentId then nxt = i % #list + 1 end end
+      hollow.setAccent(list[nxt].id); openQuick()
+    elseif action == "q_alerts" then
+      for _, p in ipairs(procs) do if p.title == "Alerts" then focus(p); return end end
+      wm.openApp("alerts")
+    elseif action == "q_settings" then wm.openApp("settings")
+    elseif action == "t_open" then wm.openApp(it.appId)
+    elseif action == "t_left" or action == "t_right" or action == "t_front" then
+      moveTile(it.appId, action:sub(3)); wm.redraw()
+    elseif action == "t_hide" then
+      deskCfg().hidden[it.appId] = true; hollow.saveConfig(); wm.redraw()
+      wm.notify("Hidden from the desktop. It's still in the menu.", 3)
+    elseif action == "unhide" then
+      deskCfg().hidden = {}; hollow.saveConfig(); wm.redraw()
+    elseif action == "desktop" then focus(nil)
     elseif action == "lock" then
       hollow.lockScreen()
     elseif action == "reboot" then
@@ -492,7 +651,7 @@ return function(env)
     wm.redraw()
     for _, it in ipairs(m.items) do
       if not it.sep and y == it.y and x >= it.x and x < it.x + it.w then
-        if it.app then wm.openApp(it.app.id) elseif it.action then doAction(it.action) end
+        if it.app then wm.openApp(it.app.id) elseif it.action then doAction(it.action, it) end
         return
       end
     end
@@ -513,7 +672,12 @@ return function(env)
       return
     end
     if ui.hit(menuBtn, x, 1) then
-      if menu then closeMenu() else openMenu() end
+      if menu and not menu.quick and not menu.tile then closeMenu() else menu = nil; openMenu() end
+      return
+    end
+    if clockBtn and ui.hit(clockBtn, x, 1) then
+      if toast then toast, toastTimer = nil, nil end
+      if menu and menu.quick then closeMenu() else menu = nil; openQuick() end
       return
     end
     for _, r in ipairs(tabRects) do
@@ -529,7 +693,16 @@ return function(env)
     end
   end
 
-  local function desktopClick(x, y)
+  local function desktopClick(x, y, button)
+    for _, c in ipairs(statusChips) do
+      if ui.hit(c, x, y) then wm.openApp(c.app); return end
+    end
+    if button == 2 then
+      for _, t in ipairs(desktopTiles) do
+        if ui.hit(t, x, y) then openTileMenu(t.app, x, y); return end
+      end
+      return
+    end
     if desktopNav then
       if ui.hit(desktopNav.prev, x, y) then desktopPage = math.max(1, desktopPage - 1); wm.redraw(); return end
       if ui.hit(desktopNav.next, x, y) then desktopPage = math.min(desktopPages, desktopPage + 1); wm.redraw(); return end
@@ -592,14 +765,16 @@ return function(env)
         elseif focused then
           resume(focused, { e, ev[2], x, y - 1, n = 4 })
         elseif e == "mouse_click" then
-          desktopClick(x, y)
+          desktopClick(x, y, ev[2])
         elseif e == "mouse_scroll" and desktopPages > 1 then
           desktopPage = math.max(1, math.min(desktopPages, desktopPage + ev[2]))
           wm.redraw()
         end
 
       elseif e == "char" or e == "key" or e == "key_up" or e == "paste" or e == "terminate" then
-        if menu then
+        if menu and (menu.quick or menu.tile) then
+          if e == "key" or e == "char" then closeMenu() end
+        elseif menu then
           -- type to search the apps; Enter opens the first match
           if e == "char" then menuFilter = menuFilter .. ev[2]; openMenu()
           elseif e == "key" and ev[2] == keys.backspace then
@@ -619,7 +794,7 @@ return function(env)
 
       elseif e == "timer" and ev[2] == clockTimer then
         clockTimer = os.startTimer(1)
-        drawBar()
+        if not focused and not menu then wm.redraw() else drawBar() end
         restoreCursor()
 
       elseif e == "timer" and ev[2] == toastTimer then
