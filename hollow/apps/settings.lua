@@ -22,6 +22,7 @@ local function draw()
   local accentLabel = "Moonfire"
   for _, a in ipairs(theme.accents) do if a.id == theme.accentId then accentLabel = a.label end end
   item("accent", "Accent colour", accentLabel, theme.accent)
+  item("layout", "Layout", cfg.layout == "classic" and "Classic" or "Windows")
   item("label", "Computer name", os.getComputerLabel() or "(none)")
   item("user", "Username", cfg.user or "-")
   item("password", "Password", hollow.hasPassword() and "Change" or "Not set")
@@ -150,7 +151,14 @@ local function backupMenu()
 end
 
 local function act(id)
-  if id == "accent" then
+  if id == "layout" then
+    local i = ui.choose("Layout", { "Windows: taskbar and Start menu at the bottom", "Classic: Hollow bar at the top" })
+    if i then
+      cfg.layout = (i == 2) and "classic" or nil
+      hollow.saveConfig()
+      os.queueEvent("hollow_layout")
+    end
+  elseif id == "accent" then
     local opts = {}
     for i, a in ipairs(theme.accents) do opts[i] = a.label end
     local i = ui.choose("Accent colour", opts)

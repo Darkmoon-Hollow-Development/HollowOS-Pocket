@@ -63,19 +63,33 @@ return function(env)
 
   -- Drawing ------------------------------------------------------------------
 
+  -- Layout: "windows" (taskbar at the bottom, Start menu) or "classic" (bar at the top)
+  local function isWin() return hollow.config.layout ~= "classic" end
+  local function BY() return isWin() and H or 1 end        -- the bar's row
+  local function APPY() return isWin() and 1 or 2 end      -- the top row of an app
+  local function TOP() return isWin() and 1 or 2 end       -- desktop area: TOP()..BOTTOM()
+  local function BOTTOM() return isWin() and H - 1 or H end
+  local toastRect = nil
+
   local function drawBar()
     if locker then return end
+    local by = BY()
+    local win = isWin()
     local prev = term.redirect(native)
-    ui.fill(1, 1, W, 1, theme.bar)
-    local label = (W >= 30 and #procs < 3) and " \7 Hollow " or " \7 "
-    menuBtn = { x = 1, y = 1, w = #label, h = 1 }
-    if menu then ui.text(1, 1, label, theme.text, theme.panel)
-    else ui.text(1, 1, label, theme.onAccent, theme.accent) end
+    ui.fill(1, by, W, 1, theme.bar)
+    local label
+    if win then label = (W >= 30) and " \4 Start " or " \4 "
+    else label = (W >= 30 and #procs < 3) and " \7 Hollow " or " \7 " end
+    menuBtn = { x = 1, y = by, w = #label, h = 1 }
+    local startOpen = menu and not menu.quick and not menu.tile
+    if startOpen then ui.text(1, by, label, theme.text, theme.panel)
+    else ui.text(1, by, label, theme.onAccent, theme.accent) end
 
     local right
     updateBtn, noticeBtn, clockBtn = nil, nil, nil
     local updateReady = hollow.updater and hollow.updater.ready
-    if toast then right = " " .. toast .. " "
+    local barToast = toast and not win -- the Windows layout shows pop-ups as a box above the taskbar
+    if barToast then right = " " .. toast .. " "
     elseif updateReady then right = W >= 40 and " Restart to update " or " Update "
     else
       right = " " .. textutils.formatTime(os.time(), W < 40) .. " "
@@ -85,7 +99,7 @@ return function(env)
     local rx = W - #right + 1
     -- unread alerts: a badge just left of the clock (room is kept for it before the tabs)
     local unread = hollow.notices.unread
-    local badge = (unread > 0 and not toast) and (" \4" .. (unread > 99 and "99+" or tostring(unread)) .. " ") or ""
+    local badge = (unread > 0 and not barToast) and (" \4" .. (unread > 99 and "99+" or tostring(unread)) .. " ") or ""
     local bx = rx - #badge
 
     local x = menuBtn.w + 2
@@ -105,32 +119,51 @@ return function(env)
         first = math.max(1, math.min(fi - math.floor(fit / 2), n - fit + 1))
         last = math.min(n, first + fit - 1)
       end
-      if first > 1 then ui.text(x - 1, 1, "\171", theme.moon, theme.bar) end
+      if first > 1 then ui.text(x - 1, by, "\171", theme.moon, theme.bar) end
       for i = first, last do
         local p = procs[i]
         local t = " " .. ui.trunc(p.title, per) .. " \215"
         local isF = (p == focused)
-        ui.text(x, 1, t, isF and theme.text or theme.dim, isF and theme.panel or theme.bar)
-        if isF then ui.text(x, 1, " ", nil, theme.accent) end
-        tabRects[#tabRects + 1] = { x = x, y = 1, w = #t, h = 1, proc = p, closeX = x + #t - 1 }
+        ui.text(x, by, t, isF and theme.text or theme.dim, isF and theme.panel or theme.bar)
+        if isF then ui.text(x, by, " ", nil, theme.accent) end
+        tabRects[#tabRects + 1] = { x = x, y = by, w = #t, h = 1, proc = p, closeX = x + #t - 1 }
         x = x + #t + 1
       end
-      if last < n then ui.text(math.min(x, bx - 1), 1, "\187", theme.moon, theme.bar) end
+      if last < n then ui.text(math.min(x, bx - 1), by, "\187", theme.moon, theme.bar) end
     end
-    local alert = (not toast) and hollow.security and hollow.security.locked
-    if updateReady and not toast then
-      ui.text(rx, 1, right, theme.onAccent, theme.accent)
-      updateBtn = { x = rx, y = 1, w = #right, h = 1 }
+    local alert = (not barToast) and hollow.security and hollow.security.locked
+    if updateReady and not barToast then
+      ui.text(rx, by, right, theme.onAccent, theme.accent)
+      updateBtn = { x = rx, y = by, w = #right, h = 1 }
     else
       local open = menu and menu.quick
-      ui.text(rx, 1, right, alert and theme.err or (toast and theme.moon or theme.text), open and theme.panel or theme.bar)
-      clockBtn = { x = rx, y = 1, w = #right, h = 1 }
+      ui.text(rx, by, right, alert and theme.err or (barToast and theme.moon or theme.text), open and theme.panel or theme.bar)
+      clockBtn = { x = rx, y = by, w = #right, h = 1 }
     end
     if #badge > 0 and bx > menuBtn.w + 1 then
-      ui.text(bx, 1, badge, colors.black, colors.yellow)
-      noticeBtn = { x = bx, y = 1, w = #badge, h = 1 }
+      ui.text(bx, by, badge, colors.black, colors.yellow)
+      noticeBtn = { x = bx, y = by, w = #badge, h = 1 }
     end
     term.redirect(prev)
+  end
+
+  -- Windows layout: a pop-up box in the bottom right corner, above the taskbar
+  local function drawToast()
+    toastRect = nil
+    if not toast or not isWin() or locker then return end
+    local bw = math.min(W - 2, 30)
+    local lines = ui.wrap(toast, bw - 2)
+    while #lines > 4 do table.remove(lines) end
+    local bh = #lines + 2
+    local x, y = W - bw, H - bh
+    local prev = term.redirect(native)
+    ui.fill(x, y, bw, bh, theme.panel)
+    ui.fill(x, y, bw, 1, theme.accent)
+    ui.text(x + 1, y, ui.trunc(hollow.name or "HollowOS", bw - 4), theme.onAccent, theme.accent)
+    ui.text(x + bw - 2, y, "\215", theme.onAccent, theme.accent)
+    for i, l in ipairs(lines) do ui.text(x + 1, y + i, l, theme.text, theme.panel) end
+    term.redirect(prev)
+    toastRect = { x = x, y = y, w = bw, h = bh }
   end
 
   -- deterministic star field
@@ -139,7 +172,7 @@ return function(env)
     local seed = 1337 + os.getComputerID()
     local function rnd(n) seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n end
     for i = 1, math.floor(W * H / 22) do
-      stars[i] = { x = rnd(W) + 1, y = rnd(H - 1) + 2, c = (rnd(5) == 0) and "+" or "." }
+      stars[i] = { x = rnd(W) + 1, y = rnd(H - 1) + 1, c = (rnd(5) == 0) and "+" or "." }
     end
   end
 
@@ -191,16 +224,17 @@ return function(env)
   local function drawDesktop()
     local apps = desktopApps()
     local prev = term.redirect(native)
-    ui.fill(1, 2, W, H - 1, theme.bg)
+    local top, bot = TOP(), BOTTOM()
+    ui.fill(1, top, W, bot - top + 1, theme.bg)
     for _, s in ipairs(stars) do
-      ui.text(s.x, s.y, s.c, (s.c == "+") and theme.moon or theme.panel, theme.bg)
+      if s.y >= top and s.y <= bot then ui.text(s.x, s.y, s.c, (s.c == "+") and theme.moon or theme.panel, theme.bg) end
     end
 
     desktopTiles = {}
     -- tiles are 3 rows (2-row icon, then the name); try roomy layouts first, then tighter ones
     local tileW, stepY = 10, 4
     local function colsFor(width) return math.max(1, math.floor((width - 2) / (tileW + 1))) end
-    local function fits(width) return 3 + (math.ceil(#apps / colsFor(width)) - 1) * stepY + 2 <= H - 1 end
+    local function fits(width) return top + 1 + (math.ceil(#apps / colsFor(width)) - 1) * stepY + 2 <= bot - 1 end
     local layouts = { { 10, 5 }, { 10, 4 }, { 8, 4 }, { 10, 3 }, { 8, 3 } }
     local chosen = false
     for _, l in ipairs(layouts) do
@@ -211,10 +245,10 @@ return function(env)
     local tileH = 4
     -- the moon only shows when every tile still fits beside it
     local showMoon = chosen and W >= 40 and H >= 14 and fits(W - 15)
-    if showMoon then ui.drawArt(W - 13, 3, ui.moonBig, theme.moon) end
+    if showMoon then ui.drawArt(W - 13, top + 1, ui.moonBig, theme.moon) end
     local cols = colsFor(showMoon and (W - 15) or W)
-    local x0, y0 = 3, 3
-    local rowsFit = math.max(1, math.floor((H - 3 - y0) / stepY) + 1)
+    local x0, y0 = 3, top + 1
+    local rowsFit = math.max(1, math.floor((bot - 3 - y0) / stepY) + 1)
     local perPage = chosen and #apps or cols * rowsFit
     local pages = math.max(1, math.ceil(#apps / perPage))
     desktopPage = math.max(1, math.min(desktopPage, pages))
@@ -222,12 +256,15 @@ return function(env)
     local first = (desktopPage - 1) * perPage
     local pageApps = {}
     for i = first + 1, math.min(#apps, first + perPage) do pageApps[#pageApps + 1] = apps[i] end
+    -- Windows layout: icons go down the left in columns, like a Windows desktop
+    local rowsN = chosen and math.max(1, math.ceil(#pageApps / cols)) or rowsFit
     for i, app in ipairs(pageApps) do
       local c = (i - 1) % cols
       local r = math.floor((i - 1) / cols)
+      if isWin() then c, r = math.floor((i - 1) / rowsN), (i - 1) % rowsN end
       local x = x0 + c * (tileW + 1)
       local y = y0 + r * stepY
-      if y + tileH - 2 <= H - 1 then
+      if y + tileH - 2 <= bot - 1 then
         local ix = x + math.floor((tileW - 4) / 2)
         ui.fill(x, y, tileW + 1, 3, theme.bg) -- no stars inside a tile
         ui.fill(ix, y, 4, 2, app.bg)
@@ -245,23 +282,23 @@ return function(env)
     local nav = pages > 1 and (" \17 " .. desktopPage .. "/" .. pages .. " \16 ") or ""
     if #who > 0 and W < 30 + #who then who = "" end
     local rx = W - #who + 1
-    if #who > 0 then ui.text(rx, H, who, theme.dim, theme.bg); rx = rx - 1 end
+    if #who > 0 then ui.text(rx, bot, who, theme.dim, theme.bg); rx = rx - 1 end
     if #nav > 0 then
       local nx = rx - #nav
-      ui.text(nx, H, nav, theme.onAccent, theme.accent)
-      desktopNav = { prev = { x = nx, y = H, w = 3, h = 1 }, next = { x = nx + #nav - 3, y = H, w = 3, h = 1 } }
+      ui.text(nx, bot, nav, theme.onAccent, theme.accent)
+      desktopNav = { prev = { x = nx, y = bot, w = 3, h = 1 }, next = { x = nx + #nav - 3, y = bot, w = 3, h = 1 } }
       rx = nx - 1
     end
     -- live status of what's connected, as chips; click one to open its app
     local x = 2
     local limit = rx - 1
     local chips = wm.statusChips()
-    if #chips == 0 and limit - x >= 15 then ui.text(x, H, "Darkmoon Hollow", theme.dim, theme.bg) end
+    if #chips == 0 and limit - x >= 15 then ui.text(x, bot, "Darkmoon Hollow", theme.dim, theme.bg) end
     for _, c in ipairs(chips) do
       local t = " " .. c.text .. " "
       if x + #t - 1 > limit then break end
-      ui.text(x, H, t, c.fg, c.bg)
-      statusChips[#statusChips + 1] = { x = x, y = H, w = #t, h = 1, app = c.app }
+      ui.text(x, bot, t, c.fg, c.bg)
+      statusChips[#statusChips + 1] = { x = x, y = bot, w = #t, h = 1, app = c.app }
       x = x + #t + 1
     end
     term.redirect(prev)
@@ -369,7 +406,7 @@ return function(env)
   function wm.launch(title, fn, ...)
     local p = { pid = nextPid, title = title }
     nextPid = nextPid + 1
-    p.win = window.create(native, 1, 2, W, H - 1, false)
+    p.win = window.create(native, 1, APPY(), W, H - 1, false)
     p.win.setBackgroundColor(theme.bg)
     p.win.setTextColor(theme.text)
     p.win.clear()
@@ -508,6 +545,13 @@ return function(env)
     for _, it in ipairs(appItems) do colW = math.max(colW, #it.label + 5) end
     local top = 2
     local items = {}
+    local win = isWin()
+    if win and q == "" then
+      -- Start menu header: who's signed in, and a hint
+      local name = hollow.user and hollow.user() or hollow.config.user
+      items[#items + 1] = { label = (name or "HollowOS") .. "  (type to search)", x = 1, y = 2, w = colW, color = theme.moon, inert = true, header = true }
+      top = 3
+    end
     if q ~= "" then
       -- what's been typed, as the first row
       items[#items + 1] = { search = true, label = "> " .. menuFilter .. "_", x = 1, y = 2, w = colW, color = theme.moon }
@@ -547,8 +591,15 @@ return function(env)
     end
     if #appItems == 0 and q ~= "" then mh = 2 end
     local mw = math.min(W, colW * #cols)
-    for _, it in ipairs(items) do if it.search then it.w = mw end end
-    menu = { items = items, x = 1, y = 2, w = mw, h = math.max(1, mh) }
+    for _, it in ipairs(items) do if it.search or it.header then it.w = mw end end
+    local mhh = math.max(1, mh)
+    local my = 2
+    if win then
+      -- the Start menu opens upwards from the taskbar
+      my = H - mhh
+      for _, it in ipairs(items) do it.y = it.y + (my - 2) end
+    end
+    menu = { items = items, x = 1, y = my, w = mw, h = mhh }
     wm.redraw()
   end
 
@@ -573,7 +624,12 @@ return function(env)
     add({ label = "Lock", action = "lock" })
     add({ label = "Restart", action = "reboot", color = theme.warn })
     add({ label = "Shut down", action = "shutdown", color = theme.err })
-    menu = { items = items, x = x, y = 2, w = pw, h = #items, quick = true }
+    local my = 2
+    if isWin() then
+      my = H - #items
+      for _, it in ipairs(items) do it.y = it.y + (my - 2) end
+    end
+    menu = { items = items, x = x, y = my, w = pw, h = #items, quick = true }
     wm.redraw()
   end
 
@@ -585,7 +641,7 @@ return function(env)
     local list = { { label = app.name, inert = true, color = theme.moon }, { label = "Open", action = "t_open" },
       { label = "Move left", action = "t_left" }, { label = "Move right", action = "t_right" },
       { label = "Move to front", action = "t_front" }, { label = "Hide", action = "t_hide", color = theme.warn } }
-    local y = math.min(ty, H - #list + 1)
+    local y = math.min(ty, BOTTOM() - #list + 1)
     for i, it in ipairs(list) do it.x, it.y, it.w, it.appId = x, y + i - 1, mw, app.id; items[i] = it end
     menu = { items = items, x = x, y = y, w = mw, h = #items, tile = true }
     wm.redraw()
@@ -658,24 +714,24 @@ return function(env)
   end
 
   local function barClick(x)
-    if noticeBtn and ui.hit(noticeBtn, x, 1) then
+    if noticeBtn and ui.hit(noticeBtn, x, BY()) then
       for _, p in ipairs(procs) do
         if p.title == "Alerts" then focus(p); return end
       end
       wm.openApp("alerts")
       return
     end
-    if updateBtn and ui.hit(updateBtn, x, 1) then
+    if updateBtn and ui.hit(updateBtn, x, BY()) then
       if hollow.confirmNative("Restart to update", (hollow.name or "HollowOS") .. " " .. tostring(hollow.updater.installed)
           .. " is installed. Close all apps and restart now?") then os.reboot() end
       wm.redraw()
       return
     end
-    if ui.hit(menuBtn, x, 1) then
+    if ui.hit(menuBtn, x, BY()) then
       if menu and not menu.quick and not menu.tile then closeMenu() else menu = nil; openMenu() end
       return
     end
-    if clockBtn and ui.hit(clockBtn, x, 1) then
+    if clockBtn and ui.hit(clockBtn, x, BY()) then
       if toast then toast, toastTimer = nil, nil end
       if menu and menu.quick then closeMenu() else menu = nil; openQuick() end
       return
@@ -760,10 +816,20 @@ return function(env)
         local x, y = ev[3], ev[4]
         if menu then
           if e == "mouse_click" then menuClick(x, y) end
-        elseif y == 1 then
+        elseif toastRect and e == "mouse_click" and ui.hit(toastRect, x, y) then
+          -- a click on the pop-up closes it; anywhere but its x opens Alerts
+          local closeX = x >= toastRect.x + toastRect.w - 3 and y == toastRect.y
+          toast, toastTimer, toastRect = nil, nil, nil
+          wm.redraw()
+          if not closeX then
+            local found = false
+            for _, p in ipairs(procs) do if p.title == "Alerts" then focus(p); found = true end end
+            if not found then wm.openApp("alerts") end
+          end
+        elseif y == BY() then
           if e == "mouse_click" then barClick(x) end
         elseif focused then
-          resume(focused, { e, ev[2], x, y - 1, n = 4 })
+          resume(focused, { e, ev[2], x, y - APPY() + 1, n = 4 })
         elseif e == "mouse_click" then
           desktopClick(x, y, ev[2])
         elseif e == "mouse_scroll" and desktopPages > 1 then
@@ -799,8 +865,14 @@ return function(env)
 
       elseif e == "timer" and ev[2] == toastTimer then
         toast, toastTimer = nil, nil
-        drawBar()
+        if isWin() then wm.redraw() else drawBar() end
         restoreCursor()
+
+      elseif e == "hollow_layout" then
+        -- Settings changed the layout: move every app window and draw it all again
+        for _, p in ipairs(procs) do p.win.reposition(1, APPY(), W, H - 1) end
+        menu = nil
+        wm.redraw()
 
       elseif e == "hollow_redraw" then
         wm.redraw()
@@ -810,6 +882,7 @@ return function(env)
       end
 
       reap()
+      if toast and isWin() and not menu then drawToast() end
       restoreCursor()
       native.flush()
     end

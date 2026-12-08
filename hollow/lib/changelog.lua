@@ -1,6 +1,21 @@
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.4.0",
+    summary = "HollowOS now looks like Windows: a taskbar with a Start button along the bottom, a Start menu that opens upwards, desktop icons down the left, and pop-ups in the bottom-right corner.",
+    added = {
+      { "Taskbar", "The bar moved to the bottom of the screen, like Windows: Start on the left, a button for each open app (click it to switch, x to close it), and the alert badge and clock on the right." },
+      { "Start menu", "Start opens a menu upwards from the taskbar, with your name at the top. Type to search it, and press Enter to open the first match. Desktop, Lock, Restart and Shut down are on the right." },
+      { "Pop-up notifications", "Alerts appear as a box in the bottom-right corner, above the taskbar, instead of in the bar. Click the box to open Alerts, or its x to close it." },
+      { "Layout setting", "Settings > Layout switches between Windows (the new default) and Classic (the Hollow bar at the top). It changes straight away, without a restart." },
+    },
+    changed = {
+      { "Desktop icons", "In the Windows layout, icons run down the left in columns, like a Windows desktop." },
+      { "Quick panel", "Clicking the clock opens the quick panel upwards from the taskbar." },
+    },
+    removed = {},
+  },
+  {
     version = "1.3.0",
     summary = "A new desktop layout: live status chips along the bottom, a quick panel on the clock, and a desktop you can arrange yourself.",
     added = {
