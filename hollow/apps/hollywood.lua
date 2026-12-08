@@ -323,6 +323,16 @@ local function split(x, y, w, h, n, out)
   end
 end
 
+-- run a new pane a few frames straight away, so it appears already busy instead of
+-- blank for a moment (which looked like a flicker on monitors)
+local function warm(p)
+  local n = math.min(40, math.max(3, p.rect.h))
+  for _ = 1, n do
+    local ok = pcall(p.wid.step, p.wid, p.win)
+    if not ok then p.wid = W_.logs(p.rect.w, math.max(1, p.rect.h - 1)); break end
+  end
+end
+
 local function layout()
   W, H = root.getSize()
   root.setBackgroundColour(GRAY)
@@ -343,6 +353,7 @@ local function layout()
     local ok, wid = pcall(W_[kind], r.w, math.max(1, r.h - 1))
     if not ok then wid = W_.logs(r.w, math.max(1, r.h - 1)) end
     panes[i] = { rect = r, win = win, wid = wid }
+    warm(panes[i])
   end
   active = math.random(#panes)
 end
@@ -408,6 +419,7 @@ while true do
       local probe = W_[kind](p.rect.w, math.max(1, p.rect.h - 1))
       if not showing[probe.title:match("^%S+")] then p.wid = probe; break end
     end
+    warm(p)
     active = i
     drawChrome()
     swap = os.startTimer(math.random(3, 7))

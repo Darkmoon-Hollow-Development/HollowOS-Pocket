@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.2.1 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.2.2 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.2.1"
+local VERSION = "1.2.2"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.23.1"
+local VERSION = "1.23.2"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -608,7 +608,7 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.2.1",
+  version = "1.2.2",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
   apps = { "base", "alerts", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "settings" },
@@ -1732,6 +1732,16 @@ local function split(x, y, w, h, n, out)
   end
 end
 
+-- run a new pane a few frames straight away, so it appears already busy instead of
+-- blank for a moment (which looked like a flicker on monitors)
+local function warm(p)
+  local n = math.min(40, math.max(3, p.rect.h))
+  for _ = 1, n do
+    local ok = pcall(p.wid.step, p.wid, p.win)
+    if not ok then p.wid = W_.logs(p.rect.w, math.max(1, p.rect.h - 1)); break end
+  end
+end
+
 local function layout()
   W, H = root.getSize()
   root.setBackgroundColour(GRAY)
@@ -1752,6 +1762,7 @@ local function layout()
     local ok, wid = pcall(W_[kind], r.w, math.max(1, r.h - 1))
     if not ok then wid = W_.logs(r.w, math.max(1, r.h - 1)) end
     panes[i] = { rect = r, win = win, wid = wid }
+    warm(panes[i])
   end
   active = math.random(#panes)
 end
@@ -1817,6 +1828,7 @@ while true do
       local probe = W_[kind](p.rect.w, math.max(1, p.rect.h - 1))
       if not showing[probe.title:match("^%S+")] then p.wid = probe; break end
     end
+    warm(p)
     active = i
     drawChrome()
     swap = os.startTimer(math.random(3, 7))
@@ -3278,6 +3290,15 @@ end
   { path = "hollow/lib/changelog.lua", data = [[
 -- HollowOS Pocket changelog, newest first.
 return {
+  {
+    version = "1.2.2",
+    summary = "Hollywood stops flashing on monitors.",
+    added = {},
+    changed = {
+      { "Hollywood flashing", "Hollywood no longer flashes. When it rearranged its panes or a pane switched to something new, the pane sat blank for a moment before filling in. New panes now appear already full." },
+    },
+    removed = {},
+  },
   {
     version = "1.2.1",
     summary = "No more flickering screens.",

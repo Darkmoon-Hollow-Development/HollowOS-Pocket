@@ -6,6 +6,25 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.2.2
+
+### Summary
+
+Hollywood stops flashing on monitors.
+
+### Added
+
+- Nothing.
+
+### Changed
+
+- **Hollywood flashing**
+  - Hollywood no longer flashes. When it rearranged its panes or a pane switched to something new, the pane sat blank for a moment before filling in. New panes now appear already full.
+
+### Removed
+
+- Nothing.
+
 ## 1.2.1
 
 ### Summary
