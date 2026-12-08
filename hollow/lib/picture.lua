@@ -48,6 +48,27 @@ local function palette16(r, g, b, n, yield, want)
     local k = math.max(1, #box)
     pal[#pal + 1] = { sr / k, sg / k, sb / k }
   end
+  -- a few rounds of k-means: move each colour to the middle of the pixels closest to it
+  for _ = 1, 4 do
+    local sums = {}
+    for c = 1, #pal do sums[c] = { 0, 0, 0, 0 } end
+    for _, i in ipairs(idx) do
+      local best, bd = 1, math.huge
+      for c = 1, #pal do
+        local p = pal[c]
+        local dr, dg, db = r[i] - p[1], g[i] - p[2], b[i] - p[3]
+        local d = dr * dr * 3 + dg * dg * 4 + db * db * 2
+        if d < bd then best, bd = c, d end
+      end
+      local s = sums[best]
+      s[1], s[2], s[3], s[4] = s[1] + r[i], s[2] + g[i], s[3] + b[i], s[4] + 1
+    end
+    for c = 1, #pal do
+      local s = sums[c]
+      if s[4] > 0 then pal[c] = { s[1] / s[4], s[2] / s[4], s[3] / s[4] } end
+    end
+    yield()
+  end
   while #pal < want do pal[#pal + 1] = { 0, 0, 0 } end
   return pal
 end
@@ -65,11 +86,13 @@ end
 
 local HEX = "0123456789abcdef"
 
--- render(w, h, r, g, b, cols, rows, yield, keep) -> { rows = { {text, fg, bg}, ... }, palette = { [i] = {r,g,b} },
+-- opts.dither: nil = decide by the picture (photos yes, flat drawings no), true or false.
+-- render(w, h, r, g, b, cols, rows, yield, keep, opts) -> { rows = { {text, fg, bg}, ... }, palette = { [i] = {r,g,b} },
 -- x, y offsets to centre it }. The picture is fitted into cols x rows character cells.
 -- keep: { [colour] = {r, g, b} } colours to leave as they are (the top bar's); the picture uses
 -- them too, and picks the rest.
-function picture.render(w, h, r, g, b, cols, rows, yield, keep)
+function picture.render(w, h, r, g, b, cols, rows, yield, keep, opts)
+  opts = opts or {}
   yield = yield or function() end
   -- fit (keeping its shape: a pixel here is about square) and scale with nearest neighbour
   local pw, ph = cols * 2, rows * 3
@@ -97,11 +120,60 @@ function picture.render(w, h, r, g, b, cols, rows, yield, keep)
     if kept[slot] then pal[slot] = kept[slot]
     else pal[slot] = picked[k]; k = k + 1 end
   end
-  -- each pixel's colour
+  -- each pixel's colour; first, how far off plain matching would be
   local P = {}
+  local errSum = 0
   for k = 1, tw * th do
-    P[k] = nearest(pal, R[k], G[k], B[k])
+    local c = nearest(pal, R[k], G[k], B[k])
+    P[k] = c
+    local p = pal[c]
+    errSum = errSum + math.abs(R[k] - p[1]) + math.abs(G[k] - p[2]) + math.abs(B[k] - p[3])
     if k % 4000 == 0 then yield() end
+  end
+  local avgErr = errSum / (tw * th)
+  local dither = opts.dither
+  if dither == nil then
+    -- photos and gradients have lots of distinct colours; drawings and pixel art have few
+    local seen, distinct = {}, 0
+    for k = 1, tw * th, 3 do
+      local key = math.floor(R[k] / 8) * 1024 + math.floor(G[k] / 8) * 32 + math.floor(B[k] / 8)
+      if not seen[key] then seen[key] = true; distinct = distinct + 1 end
+    end
+    dither = distinct > 48 and avgErr > 4
+  end
+  if dither then
+    -- Floyd-Steinberg, back and forth along the rows, a little softened so it isn't noisy
+    local er, eg, eb = {}, {}, {}
+    for k = 1, tw * th do er[k], eg[k], eb[k] = 0, 0, 0 end
+    local soft = 0.8
+    for y = 0, th - 1 do
+      local ltr = y % 2 == 0
+      local x0, x1, dx = 0, tw - 1, 1
+      if not ltr then x0, x1, dx = tw - 1, 0, -1 end
+      for x = x0, x1, dx do
+        local k = y * tw + x + 1
+        local cr = math.max(0, math.min(255, R[k] + er[k]))
+        local cg = math.max(0, math.min(255, G[k] + eg[k]))
+        local cb = math.max(0, math.min(255, B[k] + eb[k]))
+        local c = nearest(pal, cr, cg, cb)
+        P[k] = c
+        local p = pal[c]
+        -- capped, so a colour the palette can't match doesn't spray odd dots around
+        local function cap(v) return math.max(-36, math.min(36, v)) end
+        local qr, qg, qb = cap((cr - p[1]) * soft), cap((cg - p[2]) * soft), cap((cb - p[3]) * soft)
+        local function push(xx, yy, f)
+          if xx >= 0 and xx < tw and yy < th then
+            local j = yy * tw + xx + 1
+            er[j], eg[j], eb[j] = er[j] + qr * f, eg[j] + qg * f, eb[j] + qb * f
+          end
+        end
+        push(x + dx, y, 7 / 16)
+        push(x - dx, y + 1, 3 / 16)
+        push(x, y + 1, 5 / 16)
+        push(x + dx, y + 1, 1 / 16)
+      end
+      if y % 6 == 0 then yield() end
+    end
   end
   -- each 2 x 3 cell: its two main colours, then which pixels take which
   local out = {}
@@ -151,7 +223,7 @@ function picture.render(w, h, r, g, b, cols, rows, yield, keep)
     if cy % 4 == 0 then yield() end
   end
   return {
-    rows = out, palette = pal, kept = kept, cols = cw, lines = chh,
+    rows = out, palette = pal, kept = kept, cols = cw, lines = chh, dithered = dither,
     x = math.floor((cols - cw) / 2) + 1, y = math.floor((rows - chh) / 2) + 1,
   }
 end

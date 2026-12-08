@@ -6,6 +6,30 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.1.1
+
+### Summary
+
+Better-looking pictures in Images: smoother gradients, better colours, and all 16 colours on the computer too.
+
+### Added
+
+- **Smooth (dithering)**
+  - Mixes neighbouring colours in tiny patterns so skies, shading and photos look smooth instead of striped. Auto turns it on for photos and off for drawings and pixel art; the Smooth button sets it on or off yourself.
+- **Colours button**
+  - Colours: 16 gives the picture every colour (the top bar changes colour while you look); Colours: 12 keeps the top bar's own colours.
+
+### Changed
+
+- **Colour picking**
+  - Each picture's 16 colours are fine-tuned to match it more closely.
+- **Default**
+  - Pictures now use all 16 colours on the computer by default.
+
+### Removed
+
+- Nothing.
+
 ## 1.1.0
 
 ### Summary

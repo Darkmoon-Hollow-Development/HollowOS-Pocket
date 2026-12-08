@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.1.0 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.1.1 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.1.0"
+local VERSION = "1.1.1"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.21.0"
+local VERSION = "1.21.1"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -604,7 +604,7 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.1.0",
+  version = "1.1.1",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
   apps = { "base", "alerts", "turtles", "map", "chat", "todo", "notes", "images", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "settings" },
@@ -1417,6 +1417,10 @@ local FOLDERS = { "/images", "/downloads" }
 local EXT = { png = true, bimg = true, nfp = true }
 if not fs.exists(DIR) then fs.makeDir(DIR) end
 
+local cfg = hollow.config
+cfg.images = cfg.images or {}
+local ic = cfg.images            -- ic.keepBar (keep the top bar's colours), ic.dither ("auto", "on", "off")
+ic.dither = ic.dither or "auto"
 local files, sel, scroll = {}, nil, 0
 local rows, btns = {}, {}
 local viewing = nil   -- the picture being shown, while viewing
@@ -1469,7 +1473,9 @@ local function draw()
     rows[#rows + 1] = { idx = i + scroll, x = 1, y = y, w = w, h = 1 }
   end
   ui.fill(1, h, w, 1, theme.panel)
-  local items = { { id = "url", label = "URL" } }
+  local items = { { id = "url", label = "URL" },
+    { id = "dither", label = "Smooth: " .. ({ auto = "auto", on = "on", off = "off" })[ic.dither], bg = theme.bar, fg = theme.text } }
+  if not onMonitor then items[#items + 1] = { id = "bar", label = ic.keepBar and "Colours: 12" or "Colours: 16", bg = theme.bar, fg = theme.text } end
   if sel and files[sel] then
     items[#items + 1] = { id = "view", label = "View", bg = theme.ok, fg = colors.black }
     items[#items + 1] = { id = "rename", label = "Rename", bg = theme.bar, fg = theme.text }
@@ -1556,16 +1562,18 @@ local function view(f)
   local pw, ph, r, g, b = png.decode(data, w * 2, h * 3, { yield = tick, bg = { 0, 0, 0 } })
   if not pw then ui.alert("Images", tostring(ph)); return end
   local tick2 = progress("Colouring")
-  -- on the computer, keep the top bar's colours (on a monitor the picture gets all 16)
+  -- all 16 colours for the picture, unless asked to keep the top bar's (Colours: 12)
   local keep = nil
-  if not onMonitor then
+  if not onMonitor and ic.keepBar then
     keep = {}
     for _, c in ipairs({ theme.bar, theme.text, theme.accent, theme.moon }) do
       local hex = theme.palette[c]
       if hex then keep[c] = { math.floor(hex / 65536) % 256, math.floor(hex / 256) % 256, hex % 256 } end
     end
   end
-  local pic = picture.render(pw, ph, r, g, b, w, h, function() tick2() end, keep)
+  local dither = nil
+  if ic.dither == "on" then dither = true elseif ic.dither == "off" then dither = false end
+  local pic = picture.render(pw, ph, r, g, b, w, h, function() tick2() end, keep, { dither = dither })
   picture.draw(pic, term.current())
   viewing = pic
 end
@@ -1636,6 +1644,14 @@ end
 local function act(id)
   local f = sel and files[sel]
   if id == "url" then fromUrl()
+  elseif id == "dither" then
+    local i = ui.choose("Smooth colours (dithering)", {
+      "Auto: photos smooth, drawings sharp", "On: smooth gradients (best for photos)", "Off: flat colours (best for drawings and pixel art)" })
+    if i then ic.dither = ({ "auto", "on", "off" })[i]; hollow.saveConfig() end
+  elseif id == "bar" then
+    local i = ui.choose("Colours while viewing", {
+      "16: the best picture (the top bar changes colour while viewing)", "12: keep the top bar's own colours" })
+    if i then ic.keepBar = i == 2; hollow.saveConfig() end
   elseif id == "view" and f then view(f)
   elseif id == "rename" and f then
     local n = ui.prompt("Rename", "New name:", f.name:gsub("%.%w+$", ""))
@@ -2838,6 +2854,19 @@ end
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.1.1",
+    summary = "Better-looking pictures in Images: smoother gradients, better colours, and all 16 colours on the computer too.",
+    added = {
+      { "Smooth (dithering)", "Mixes neighbouring colours in tiny patterns so skies, shading and photos look smooth instead of striped. Auto turns it on for photos and off for drawings and pixel art; the Smooth button sets it on or off yourself." },
+      { "Colours button", "Colours: 16 gives the picture every colour (the top bar changes colour while you look); Colours: 12 keeps the top bar's own colours." },
+    },
+    changed = {
+      { "Colour picking", "Each picture's 16 colours are fine-tuned to match it more closely." },
+      { "Default", "Pictures now use all 16 colours on the computer by default." },
+    },
+    removed = {},
+  },
+  {
     version = "1.1.0",
     summary = "Images on the pocket, plus every fix from HollowOS 1.21.0.",
     added = {
@@ -3375,6 +3404,27 @@ local function palette16(r, g, b, n, yield, want)
     local k = math.max(1, #box)
     pal[#pal + 1] = { sr / k, sg / k, sb / k }
   end
+  -- a few rounds of k-means: move each colour to the middle of the pixels closest to it
+  for _ = 1, 4 do
+    local sums = {}
+    for c = 1, #pal do sums[c] = { 0, 0, 0, 0 } end
+    for _, i in ipairs(idx) do
+      local best, bd = 1, math.huge
+      for c = 1, #pal do
+        local p = pal[c]
+        local dr, dg, db = r[i] - p[1], g[i] - p[2], b[i] - p[3]
+        local d = dr * dr * 3 + dg * dg * 4 + db * db * 2
+        if d < bd then best, bd = c, d end
+      end
+      local s = sums[best]
+      s[1], s[2], s[3], s[4] = s[1] + r[i], s[2] + g[i], s[3] + b[i], s[4] + 1
+    end
+    for c = 1, #pal do
+      local s = sums[c]
+      if s[4] > 0 then pal[c] = { s[1] / s[4], s[2] / s[4], s[3] / s[4] } end
+    end
+    yield()
+  end
   while #pal < want do pal[#pal + 1] = { 0, 0, 0 } end
   return pal
 end
@@ -3392,11 +3442,13 @@ end
 
 local HEX = "0123456789abcdef"
 
--- render(w, h, r, g, b, cols, rows, yield, keep) -> { rows = { {text, fg, bg}, ... }, palette = { [i] = {r,g,b} },
+-- opts.dither: nil = decide by the picture (photos yes, flat drawings no), true or false.
+-- render(w, h, r, g, b, cols, rows, yield, keep, opts) -> { rows = { {text, fg, bg}, ... }, palette = { [i] = {r,g,b} },
 -- x, y offsets to centre it }. The picture is fitted into cols x rows character cells.
 -- keep: { [colour] = {r, g, b} } colours to leave as they are (the top bar's); the picture uses
 -- them too, and picks the rest.
-function picture.render(w, h, r, g, b, cols, rows, yield, keep)
+function picture.render(w, h, r, g, b, cols, rows, yield, keep, opts)
+  opts = opts or {}
   yield = yield or function() end
   -- fit (keeping its shape: a pixel here is about square) and scale with nearest neighbour
   local pw, ph = cols * 2, rows * 3
@@ -3424,11 +3476,60 @@ function picture.render(w, h, r, g, b, cols, rows, yield, keep)
     if kept[slot] then pal[slot] = kept[slot]
     else pal[slot] = picked[k]; k = k + 1 end
   end
-  -- each pixel's colour
+  -- each pixel's colour; first, how far off plain matching would be
   local P = {}
+  local errSum = 0
   for k = 1, tw * th do
-    P[k] = nearest(pal, R[k], G[k], B[k])
+    local c = nearest(pal, R[k], G[k], B[k])
+    P[k] = c
+    local p = pal[c]
+    errSum = errSum + math.abs(R[k] - p[1]) + math.abs(G[k] - p[2]) + math.abs(B[k] - p[3])
     if k % 4000 == 0 then yield() end
+  end
+  local avgErr = errSum / (tw * th)
+  local dither = opts.dither
+  if dither == nil then
+    -- photos and gradients have lots of distinct colours; drawings and pixel art have few
+    local seen, distinct = {}, 0
+    for k = 1, tw * th, 3 do
+      local key = math.floor(R[k] / 8) * 1024 + math.floor(G[k] / 8) * 32 + math.floor(B[k] / 8)
+      if not seen[key] then seen[key] = true; distinct = distinct + 1 end
+    end
+    dither = distinct > 48 and avgErr > 4
+  end
+  if dither then
+    -- Floyd-Steinberg, back and forth along the rows, a little softened so it isn't noisy
+    local er, eg, eb = {}, {}, {}
+    for k = 1, tw * th do er[k], eg[k], eb[k] = 0, 0, 0 end
+    local soft = 0.8
+    for y = 0, th - 1 do
+      local ltr = y % 2 == 0
+      local x0, x1, dx = 0, tw - 1, 1
+      if not ltr then x0, x1, dx = tw - 1, 0, -1 end
+      for x = x0, x1, dx do
+        local k = y * tw + x + 1
+        local cr = math.max(0, math.min(255, R[k] + er[k]))
+        local cg = math.max(0, math.min(255, G[k] + eg[k]))
+        local cb = math.max(0, math.min(255, B[k] + eb[k]))
+        local c = nearest(pal, cr, cg, cb)
+        P[k] = c
+        local p = pal[c]
+        -- capped, so a colour the palette can't match doesn't spray odd dots around
+        local function cap(v) return math.max(-36, math.min(36, v)) end
+        local qr, qg, qb = cap((cr - p[1]) * soft), cap((cg - p[2]) * soft), cap((cb - p[3]) * soft)
+        local function push(xx, yy, f)
+          if xx >= 0 and xx < tw and yy < th then
+            local j = yy * tw + xx + 1
+            er[j], eg[j], eb[j] = er[j] + qr * f, eg[j] + qg * f, eb[j] + qb * f
+          end
+        end
+        push(x + dx, y, 7 / 16)
+        push(x - dx, y + 1, 3 / 16)
+        push(x, y + 1, 5 / 16)
+        push(x + dx, y + 1, 1 / 16)
+      end
+      if y % 6 == 0 then yield() end
+    end
   end
   -- each 2 x 3 cell: its two main colours, then which pixels take which
   local out = {}
@@ -3478,7 +3579,7 @@ function picture.render(w, h, r, g, b, cols, rows, yield, keep)
     if cy % 4 == 0 then yield() end
   end
   return {
-    rows = out, palette = pal, kept = kept, cols = cw, lines = chh,
+    rows = out, palette = pal, kept = kept, cols = cw, lines = chh, dithered = dither,
     x = math.floor((cols - cw) / 2) + 1, y = math.floor((rows - chh) / 2) + 1,
   }
 end

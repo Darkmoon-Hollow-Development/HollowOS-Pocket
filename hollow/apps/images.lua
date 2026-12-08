@@ -12,6 +12,10 @@ local FOLDERS = { "/images", "/downloads" }
 local EXT = { png = true, bimg = true, nfp = true }
 if not fs.exists(DIR) then fs.makeDir(DIR) end
 
+local cfg = hollow.config
+cfg.images = cfg.images or {}
+local ic = cfg.images            -- ic.keepBar (keep the top bar's colours), ic.dither ("auto", "on", "off")
+ic.dither = ic.dither or "auto"
 local files, sel, scroll = {}, nil, 0
 local rows, btns = {}, {}
 local viewing = nil   -- the picture being shown, while viewing
@@ -64,7 +68,9 @@ local function draw()
     rows[#rows + 1] = { idx = i + scroll, x = 1, y = y, w = w, h = 1 }
   end
   ui.fill(1, h, w, 1, theme.panel)
-  local items = { { id = "url", label = "URL" } }
+  local items = { { id = "url", label = "URL" },
+    { id = "dither", label = "Smooth: " .. ({ auto = "auto", on = "on", off = "off" })[ic.dither], bg = theme.bar, fg = theme.text } }
+  if not onMonitor then items[#items + 1] = { id = "bar", label = ic.keepBar and "Colours: 12" or "Colours: 16", bg = theme.bar, fg = theme.text } end
   if sel and files[sel] then
     items[#items + 1] = { id = "view", label = "View", bg = theme.ok, fg = colors.black }
     items[#items + 1] = { id = "rename", label = "Rename", bg = theme.bar, fg = theme.text }
@@ -151,16 +157,18 @@ local function view(f)
   local pw, ph, r, g, b = png.decode(data, w * 2, h * 3, { yield = tick, bg = { 0, 0, 0 } })
   if not pw then ui.alert("Images", tostring(ph)); return end
   local tick2 = progress("Colouring")
-  -- on the computer, keep the top bar's colours (on a monitor the picture gets all 16)
+  -- all 16 colours for the picture, unless asked to keep the top bar's (Colours: 12)
   local keep = nil
-  if not onMonitor then
+  if not onMonitor and ic.keepBar then
     keep = {}
     for _, c in ipairs({ theme.bar, theme.text, theme.accent, theme.moon }) do
       local hex = theme.palette[c]
       if hex then keep[c] = { math.floor(hex / 65536) % 256, math.floor(hex / 256) % 256, hex % 256 } end
     end
   end
-  local pic = picture.render(pw, ph, r, g, b, w, h, function() tick2() end, keep)
+  local dither = nil
+  if ic.dither == "on" then dither = true elseif ic.dither == "off" then dither = false end
+  local pic = picture.render(pw, ph, r, g, b, w, h, function() tick2() end, keep, { dither = dither })
   picture.draw(pic, term.current())
   viewing = pic
 end
@@ -231,6 +239,14 @@ end
 local function act(id)
   local f = sel and files[sel]
   if id == "url" then fromUrl()
+  elseif id == "dither" then
+    local i = ui.choose("Smooth colours (dithering)", {
+      "Auto: photos smooth, drawings sharp", "On: smooth gradients (best for photos)", "Off: flat colours (best for drawings and pixel art)" })
+    if i then ic.dither = ({ "auto", "on", "off" })[i]; hollow.saveConfig() end
+  elseif id == "bar" then
+    local i = ui.choose("Colours while viewing", {
+      "16: the best picture (the top bar changes colour while viewing)", "12: keep the top bar's own colours" })
+    if i then ic.keepBar = i == 2; hollow.saveConfig() end
   elseif id == "view" and f then view(f)
   elseif id == "rename" and f then
     local n = ui.prompt("Rename", "New name:", f.name:gsub("%.%w+$", ""))
