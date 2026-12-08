@@ -1,6 +1,16 @@
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.2.0",
+    summary = "Hollywood: movie-style hacker technobabble for your screens, like the hollywood program for Linux terminals.",
+    added = {
+      { "Hollywood", "Split panes of busy nonsense on a black terminal: scrolling code (HollowOS's own), hex dumps, htop, the Matrix, a system log, a network graph, a file tree and a radar. Panes swap what they show every few seconds and the whole layout rearranges itself, with a byobu-style status bar. Tap or press a key to shuffle it." },
+      { "On monitors", "Monitors > An app... > Hollywood fills a big monitor with more panes." },
+    },
+    changed = {},
+    removed = {},
+  },
+  {
     version = "1.1.1",
     summary = "Better-looking pictures in Images: smoother gradients, better colours, and all 16 colours on the computer too.",
     added = {

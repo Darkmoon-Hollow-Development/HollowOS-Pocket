@@ -6,6 +6,27 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.2.0
+
+### Summary
+
+Hollywood: movie-style hacker technobabble for your screens, like the hollywood program for Linux terminals.
+
+### Added
+
+- **Hollywood**
+  - Split panes of busy nonsense on a black terminal: scrolling code (HollowOS's own), hex dumps, htop, the Matrix, a system log, a network graph, a file tree and a radar. Panes swap what they show every few seconds and the whole layout rearranges itself, with a byobu-style status bar. Tap or press a key to shuffle it.
+- **On monitors**
+  - Monitors > An app... > Hollywood fills a big monitor with more panes.
+
+### Changed
+
+- Nothing.
+
+### Removed
+
+- Nothing.
+
 ## 1.1.1
 
 ### Summary

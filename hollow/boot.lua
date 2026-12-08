@@ -2,7 +2,7 @@
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.21.1"
+local VERSION = "1.22.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -83,7 +83,7 @@ local ROLES = {
   -- users: everything except changing the computer itself
   user = { settings = false, terminal = false, lua = false, automation = false, monitors = false, devices = false, redstone = false },
   -- guests: only harmless apps
-  guest = { map = true, world = true, todo = true, images = true, chat = true, calculator = true, timers = true, whatsnew = true, alerts = true, notes = true, browser = true },
+  guest = { map = true, world = true, todo = true, images = true, hollywood = true, chat = true, calculator = true, timers = true, whatsnew = true, alerts = true, notes = true, browser = true },
 }
 local current = { name = nil, role = "admin" } -- name nil: the owner (config.user, set during setup)
 
@@ -418,6 +418,7 @@ local apps = {
   { id = "world",     name = "World",     icon = "~*", bg = colors.lightBlue, fg = colors.black },
   { id = "timers",    name = "Timers",    icon = "(:", bg = colors.cyan,      fg = colors.black },
   { id = "calculator", name = "Calc",     icon = "+=", bg = colors.gray,      fg = colors.white },
+  { id = "hollywood", name = "Hollywood", icon = ">_", bg = colors.black,     fg = colors.green },
   { id = "images",    name = "Images",    icon = "/\\", bg = colors.pink,     fg = colors.black },
   { id = "notes",     name = "Notes",     icon = "N:", bg = colors.white,     fg = colors.purple },
   { id = "whatsnew",  name = "Changes",   icon = "*!", bg = colors.magenta, fg = colors.white },
