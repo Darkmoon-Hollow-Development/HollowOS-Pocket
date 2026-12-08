@@ -54,12 +54,12 @@ function theme.setAccent(id)
 end
 
 function theme.apply(t)
-  t = t or term.native()
+  t = t or theme.screen or term.native()
   for c, hex in pairs(theme.palette) do t.setPaletteColour(c, hex) end
 end
 
 function theme.reset(t)
-  t = t or term.native()
+  t = t or theme.screen or term.native()
   for i = 0, 15 do
     local c = 2 ^ i
     t.setPaletteColour(c, term.nativePaletteColour(c))

@@ -1,6 +1,15 @@
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.2.1",
+    summary = "No more flickering screens.",
+    added = {},
+    changed = {
+      { "Screen flicker", "The screen no longer flickers. Everything is drawn off-screen first and shown in one go, so you never see an app half-way through redrawing (blank for a moment, then filled in)." },
+    },
+    removed = {},
+  },
+  {
     version = "1.2.0",
     summary = "Hollywood: movie-style hacker technobabble for your screens, like the hollywood program for Linux terminals.",
     added = {

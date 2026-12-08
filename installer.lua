@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.2.0 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.2.1 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.2.0"
+local VERSION = "1.2.1"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.22.0"
+local VERSION = "1.23.1"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -181,6 +181,7 @@ local function confirmNative(title, msg)
   local ok, r = pcall(ui.confirm, title, msg)
   os.pullEvent = pe
   term.redirect(prev)
+  os.queueEvent("hollow_redraw") -- put the desktop back over the box
   return ok and r
 end
 
@@ -423,6 +424,7 @@ local apps = {
   { id = "base",      name = "Base",      icon = "<>", bg = colors.purple,    fg = colors.white },
   { id = "turtles",   name = "Turtles",   icon = "T>", bg = colors.green,     fg = colors.black },
   { id = "todo",      name = "To-do",     icon = "[x", bg = colors.lime,      fg = colors.black },
+  { id = "radar",     name = "Radar",     icon = "(@", bg = colors.green,     fg = colors.black },
   { id = "world",     name = "World",     icon = "~*", bg = colors.lightBlue, fg = colors.black },
   { id = "timers",    name = "Timers",    icon = "(:", bg = colors.cyan,      fg = colors.black },
   { id = "calculator", name = "Calc",     icon = "+=", bg = colors.gray,      fg = colors.white },
@@ -571,6 +573,7 @@ local function main()
       { title = "Share", path = svc .. "share.lua" },
       { title = "Timers", path = svc .. "timers.lua" },
       { title = "Sounds", path = svc .. "sounds.lua" },
+      { title = "Radar", path = svc .. "radar.lua" },
       { title = "Turtle", path = svc .. "turtleagent.lua" },
       { title = "Updater", path = svc .. "updater.lua" },
    }),
@@ -605,7 +608,7 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.2.0",
+  version = "1.2.1",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
   apps = { "base", "alerts", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "settings" },
@@ -3276,6 +3279,15 @@ end
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.2.1",
+    summary = "No more flickering screens.",
+    added = {},
+    changed = {
+      { "Screen flicker", "The screen no longer flickers. Everything is drawn off-screen first and shown in one go, so you never see an app half-way through redrawing (blank for a moment, then filled in)." },
+    },
+    removed = {},
+  },
+  {
     version = "1.2.0",
     summary = "Hollywood: movie-style hacker technobabble for your screens, like the hollywood program for Linux terminals.",
     added = {
@@ -4346,6 +4358,129 @@ end
 
 return png
 ]=] },
+  { path = "hollow/lib/radarscope.lua", data = [[
+-- HollowOS radar scope: draws Create: Radars contacts on a round screen, north up.
+-- scope.draw(x, y, w, h, opts) draws on the current terminal and returns the blips' screen spots.
+-- opts: tracks (list), range (blocks), sweep (degrees, or nil to animate), selected (track id),
+--       filter ({ [category] = false } hides it), theme, ui.
+
+local scope = {}
+
+scope.COLOURS = {
+  PLAYER = colors.white, HOSTILE = colors.red, MOB = colors.orange, ANIMAL = colors.lime,
+  VS2 = colors.cyan, PROJECTILE = colors.yellow, CONTRAPTION = colors.magenta, ITEM = colors.lightGray, MISC = colors.gray,
+}
+scope.LETTERS = {
+  PLAYER = "P", HOSTILE = "H", MOB = "M", ANIMAL = "a", VS2 = "S", PROJECTILE = "*", CONTRAPTION = "C", ITEM = ".", MISC = "?",
+}
+
+local animated = 0
+
+function scope.draw(x0, y0, w, h, opts)
+  local theme, ui = opts.theme, opts.ui
+  local bg = colors.black
+  ui.fill(x0, y0, w, h, bg)
+  -- characters are about 2:3, so the circle is wider in characters than it is tall
+  local ry = (h - 1) / 2
+  local rx = math.min((w - 1) / 2, ry * 1.5)
+  ry = rx / 1.5
+  local cx, cy = x0 + (w - 1) / 2, y0 + (h - 1) / 2
+  local range = math.max(1, opts.range or 64)
+  local function put(px, py, ch, fg)
+    px, py = math.floor(px + 0.5), math.floor(py + 0.5)
+    if px >= x0 and px < x0 + w and py >= y0 and py < y0 + h then ui.text(px, py, ch, fg, bg) end
+  end
+  -- rings at a third, two thirds and the full range
+  for _, k in ipairs({ 1 / 3, 2 / 3, 1 }) do
+    local steps = math.max(24, math.floor(rx * k * 8))
+    for s = 0, steps - 1 do
+      local a = s / steps * math.pi * 2
+      put(cx + math.sin(a) * rx * k, cy - math.cos(a) * ry * k, ".", colors.green)
+    end
+  end
+  -- cross hairs
+  for i = -math.floor(rx), math.floor(rx) do if i ~= 0 then put(cx + i, cy, "-", colors.gray) end end
+  for i = -math.floor(ry), math.floor(ry) do if i ~= 0 then put(cx, cy + i, "|", colors.gray) end end
+  put(cx, cy - ry, "N", colors.lime)
+  put(cx + rx, cy, "E", colors.green); put(cx, cy + ry, "S", colors.green); put(cx - rx, cy, "W", colors.green)
+  -- the sweep: the radar's real angle if it has one, or a turning line
+  local sweep = opts.sweep
+  if not sweep then animated = (animated + 9) % 360; sweep = animated end
+  local sa = math.rad(sweep)
+  for s = 1, math.floor(rx) do
+    local f = s / rx
+    put(cx + math.sin(sa) * rx * f, cy - math.cos(sa) * ry * f, s % 2 == 0 and "+" or "\7", colors.lime)
+  end
+  put(cx, cy, "@", colors.white)
+  -- range labels
+  local lbl = math.floor(range) .. "m"
+  if w > #lbl + 2 then ui.text(x0 + w - #lbl, y0 + h - 1, lbl, colors.green, bg) end
+  -- contacts
+  local spots = {}
+  for _, t in ipairs(opts.tracks or {}) do
+    if not (opts.filter and opts.filter[t.category] == false) and t.dist then
+      local f = math.min(1, t.dist / range)
+      local a = math.rad(t.bearing or 0)
+      local px, py = cx + math.sin(a) * rx * f, cy - math.cos(a) * ry * f
+      local sel = opts.selected == t.id
+      local col = scope.COLOURS[t.category] or colors.white
+      local ch = scope.LETTERS[t.category] or "?"
+      px, py = math.floor(px + 0.5), math.floor(py + 0.5)
+      if px >= x0 and px < x0 + w and py >= y0 and py < y0 + h then
+        if sel then ui.text(px, py, ch, colors.black, col)
+        else ui.text(px, py, ch, col, bg) end
+        spots[#spots + 1] = { id = t.id, x = px, y = py }
+      end
+    end
+  end
+  return spots
+end
+
+return scope
+]] },
+  { path = "hollow/lib/screenbuf.lua", data = [[
+-- HollowOS screen buffer: stops flicker.
+-- Everything is drawn into an invisible window, and the real screen is updated in one go
+-- (only when something actually changed) by calling flush(). So the screen never shows a
+-- half-drawn frame, like an app that has just cleared itself and not drawn the rest yet.
+local B = {}
+
+function B.new(parent, x, y, w, h)
+  if not w then w, h = parent.getSize() end
+  local win = window.create(parent, x or 1, y or 1, w, h, false)
+  local dirty = true
+  local buf = {}
+  for k, f in pairs(win) do buf[k] = f end
+  for _, k in ipairs({ "write", "blit", "clear", "clearLine", "scroll", "setPaletteColour", "setPaletteColor",
+      "setCursorColour", "setCursorColor" }) do
+    local f = win[k]
+    if f then buf[k] = function(...) dirty = true; return f(...) end end
+  end
+  local cx, cy, cb
+  local setPos, setBlink = win.setCursorPos, win.setCursorBlink
+  function buf.setCursorPos(a, b)
+    if a ~= cx or b ~= cy then cx, cy = a, b; dirty = true end
+    return setPos(a, b)
+  end
+  function buf.setCursorBlink(b)
+    if b ~= cb then cb = b; dirty = true end
+    return setBlink(b)
+  end
+  -- copy what changed onto the real screen
+  function buf.flush(force)
+    if dirty or force then
+      dirty = false
+      win.setVisible(true)
+      win.setVisible(false)
+    end
+  end
+  function buf.isDirty() return dirty end
+  function buf.raw() return win end
+  return buf
+end
+
+return B
+]] },
   { path = "hollow/lib/sha256.lua", data = [[
 -- Pure-Lua SHA-256 (uses CC: Tweaked's bit32). Used to store passwords as salted hashes.
 
@@ -4464,12 +4599,12 @@ function theme.setAccent(id)
 end
 
 function theme.apply(t)
-  t = t or term.native()
+  t = t or theme.screen or term.native()
   for c, hex in pairs(theme.palette) do t.setPaletteColour(c, hex) end
 end
 
 function theme.reset(t)
-  t = t or term.native()
+  t = t or theme.screen or term.native()
   for i = 0, 15 do
     local c = 2 ^ i
     t.setPaletteColour(c, term.nativePaletteColour(c))
@@ -4824,8 +4959,11 @@ return function(env)
     return out
   end
   local apps = allApps
-  local native = env.display or term.native()
-  local W, H = native.getSize()
+  local real = env.display or term.native()
+  local W, H = real.getSize()
+  -- draw everything off-screen and show it in one go each time round the loop: no flicker
+  local native = dofile("/hollow/lib/screenbuf.lua").new(real)
+  theme.screen = native
 
   local procs = {}     -- apps with tabs
   local desktopPage, desktopPages, desktopNav = 1, 1, nil
@@ -5362,6 +5500,7 @@ return function(env)
     clockTimer = os.startTimer(1)
     for _, s in ipairs(opts.services or {}) do wm.service(s.title, s.path) end
     if opts.lockFn then wm.lock(opts.lockFn) else wm.redraw() end
+    native.flush(true)
     local lastInput = os.clock()
 
     while running do
@@ -5442,6 +5581,7 @@ return function(env)
 
       reap()
       restoreCursor()
+      native.flush()
     end
   end
 

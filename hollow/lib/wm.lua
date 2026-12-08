@@ -14,8 +14,11 @@ return function(env)
     return out
   end
   local apps = allApps
-  local native = env.display or term.native()
-  local W, H = native.getSize()
+  local real = env.display or term.native()
+  local W, H = real.getSize()
+  -- draw everything off-screen and show it in one go each time round the loop: no flicker
+  local native = dofile("/hollow/lib/screenbuf.lua").new(real)
+  theme.screen = native
 
   local procs = {}     -- apps with tabs
   local desktopPage, desktopPages, desktopNav = 1, 1, nil
@@ -552,6 +555,7 @@ return function(env)
     clockTimer = os.startTimer(1)
     for _, s in ipairs(opts.services or {}) do wm.service(s.title, s.path) end
     if opts.lockFn then wm.lock(opts.lockFn) else wm.redraw() end
+    native.flush(true)
     local lastInput = os.clock()
 
     while running do
@@ -632,6 +636,7 @@ return function(env)
 
       reap()
       restoreCursor()
+      native.flush()
     end
   end
 

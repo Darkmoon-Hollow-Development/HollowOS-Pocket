@@ -6,6 +6,25 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.2.1
+
+### Summary
+
+No more flickering screens.
+
+### Added
+
+- Nothing.
+
+### Changed
+
+- **Screen flicker**
+  - The screen no longer flickers. Everything is drawn off-screen first and shown in one go, so you never see an app half-way through redrawing (blank for a moment, then filled in).
+
+### Removed
+
+- Nothing.
+
 ## 1.2.0
 
 ### Summary
