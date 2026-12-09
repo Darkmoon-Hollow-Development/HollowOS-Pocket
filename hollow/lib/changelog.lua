@@ -1,6 +1,20 @@
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.7.0",
+    summary = "Your HollowOS network in one place: see every computer, update or restart them, copy your look to all of them, and message other users. Plus the App Store.",
+    added = {
+      { "Network", "A new app listing every HollowOS computer, pocket and display with your network code (the same as the Share code): who's signed in, the version, and whether it's online. Update, restart, message or copy your colours and layout to one computer, or to all of them at once." },
+      { "Messages", "Send messages to other HollowOS users on your network (or everyone). Sent messages show one tick when they arrive and two when they've been read; new ones pop up." },
+      { "App Store", "Install extra apps from the Darkmoon Hollow repo: Snake, Big Clock and Dice to start with. They appear on the desktop and in Start, and can be updated or removed." },
+      { "Remote control setting", "Network > More > Remote control: turn it off and other computers can only ask this one to check for updates." },
+    },
+    changed = {
+      { "Colour schemes", "Changing the colours now also recolours apps that are already open." },
+    },
+    removed = {},
+  },
+  {
     version = "1.6.0",
     summary = "A fix for pop-ups.",
     added = {},

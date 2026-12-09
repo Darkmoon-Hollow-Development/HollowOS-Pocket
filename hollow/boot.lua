@@ -2,7 +2,7 @@
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.27.0"
+local VERSION = "1.28.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -81,9 +81,9 @@ config.users = config.users or {}
 local ROLES = {
   admin = nil, -- everything
   -- users: everything except changing the computer itself
-  user = { settings = false, terminal = false, lua = false, automation = false, monitors = false, devices = false, redstone = false },
+  user = { settings = false, terminal = false, lua = false, automation = false, monitors = false, devices = false, redstone = false, network = false, store = false },
   -- guests: only harmless apps
-  guest = { map = true, world = true, todo = true, images = true, hollywood = true, chat = true, calculator = true, timers = true, whatsnew = true, alerts = true, notes = true, browser = true },
+  guest = { map = true, world = true, todo = true, images = true, hollywood = true, chat = true, calculator = true, timers = true, whatsnew = true, alerts = true, notes = true, browser = true, messages = true },
 }
 local current = { name = nil, role = "admin" } -- name nil: the owner (config.user, set during setup)
 
@@ -426,6 +426,9 @@ local apps = {
   { id = "notes",     name = "Notes",     icon = "N:", bg = colors.white,     fg = colors.purple },
   { id = "whatsnew",  name = "Changes",   icon = "*!", bg = colors.magenta, fg = colors.white },
   { id = "alerts",    name = "Alerts",    icon = "\4", bg = colors.yellow,    fg = colors.black },
+  { id = "messages",  name = "Messages",  icon = "@>", bg = colors.cyan,      fg = colors.black },
+  { id = "network",   name = "Network",   icon = "<>", bg = colors.blue,      fg = colors.white },
+  { id = "store",     name = "App Store", icon = "+$", bg = colors.green,     fg = colors.black },
   { id = "settings",  name = "Settings",  icon = "**", bg = colors.lightGray, fg = colors.black },
 }
 if PROFILE and PROFILE.apps then
@@ -436,6 +439,23 @@ if PROFILE and PROFILE.apps then
   apps = kept
 end
 for _, a in ipairs(apps) do a.path = ROOT .. "/apps/" .. a.id .. ".lua" end
+
+-- Apps installed from the App Store live in /hollow/store and are listed in config.storeApps
+local function registerApps()
+  for i = #apps, 1, -1 do if apps[i].store then table.remove(apps, i) end end
+  -- they go just before Settings
+  local at = #apps + 1
+  for i, a in ipairs(apps) do if a.id == "settings" then at = i end end
+  for _, s in ipairs(config.storeApps or {}) do
+    local path = ROOT .. "/store/" .. s.id .. ".lua"
+    if fs.exists(path) then
+      table.insert(apps, at, { id = "store_" .. s.id, name = s.name, icon = tostring(s.icon or "??"),
+        bg = colors[s.bg] or colors.gray, fg = colors[s.fg] or colors.white, path = path, store = true })
+      at = at + 1
+    end
+  end
+end
+registerApps()
 
 -- Public API for apps -----------------------------------------------------------
 
@@ -451,6 +471,7 @@ hollow = {
   sha256 = sha256,
 }
 function hollow.saveConfig() saveConfig() end
+function hollow.registerApps() registerApps(); os.queueEvent("hollow_redraw") end
 function hollow.setPassword(pw) setPassword(pw) end
 function hollow.checkPassword(pw) return checkPassword(pw) end
 function hollow.hasPassword() return config.hash ~= nil end
@@ -572,6 +593,7 @@ local function main()
       { title = "Discord", path = svc .. "discord.lua" },
       { title = "Automation", path = svc .. "automation.lua" },
       { title = "Share", path = svc .. "share.lua" },
+      { title = "Network", path = svc .. "network.lua" },
       { title = "Timers", path = svc .. "timers.lua" },
       { title = "Sounds", path = svc .. "sounds.lua" },
       { title = "Radar", path = svc .. "radar.lua" },

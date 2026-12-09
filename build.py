@@ -148,6 +148,26 @@ out = os.path.join(ROOT, "installer.lua")
 open(out, "w", encoding="latin-1").write(installer)
 print(f"wrote {out}: {len(files)} files, {len(installer)} bytes")
 
+# the app store's index (store/index.lua): every app in store/apps with its size and SHA-256
+STORE = os.path.join(ROOT, "store")
+STORE_META = {
+    "snake": ("Snake", "The classic: eat, grow, don't hit yourself. Arrow keys, WASD or tap.", "~o", "lime", "black"),
+    "bigclock": ("Big Clock", "The time in big digits, Minecraft or real. Great on a monitor.", "12", "cyan", "black"),
+    "dice": ("Dice", "Roll a d6, d20, 2d6 or d100, or flip a coin.", "::", "white", "black"),
+}
+if os.path.isdir(os.path.join(STORE, "apps")):
+    idx = ["-- HollowOS app store index. Made by build.py; don't edit by hand.", "{"]
+    for n in sorted(os.listdir(os.path.join(STORE, "apps"))):
+        if not n.endswith(".lua"): continue
+        aid = n[:-4]
+        data = open(os.path.join(STORE, "apps", n), "rb").read()
+        name, desc, icon, bg, fg = STORE_META.get(aid, (aid.title(), "", "??", "gray", "white"))
+        idx.append('  { id = "%s", name = "%s", desc = "%s", icon = "%s", bg = "%s", fg = "%s", path = "store/apps/%s", size = %d, sha256 = "%s" },'
+                   % (aid, name, desc, icon, bg, fg, n, len(data), hashlib.sha256(data).hexdigest()))
+    idx.append("}")
+    open(os.path.join(STORE, "index.lua"), "w").write("\n".join(idx) + "\n")
+    print("wrote store/index.lua")
+
 # CHANGELOG.md, from the in-game changelog (hollow/lib/changelog.lua)
 try:
     from lupa import LuaRuntime

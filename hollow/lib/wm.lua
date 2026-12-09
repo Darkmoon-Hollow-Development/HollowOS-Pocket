@@ -990,10 +990,14 @@ return function(env)
 
       elseif e == "hollow_restyle" then
         -- new colour scheme: the screen, apps and monitors all draw again
+        theme.apply(native)
         for _, p in ipairs(procs) do
+          theme.apply(p.win) -- each window keeps its own copy of the colours
           p.win.setBackgroundColour(theme.bg); p.win.clear()
           resume(p, { "term_resize", n = 1 })
         end
+        for _, sv in ipairs(services) do if sv.win then theme.apply(sv.win) end end
+        if locker then theme.apply(locker.win) end
         wm.redraw()
 
       elseif e == "hollow_layout" then

@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.6.0 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.7.0 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.6.0"
+local VERSION = "1.7.0"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.27.0"
+local VERSION = "1.28.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -89,9 +89,9 @@ config.users = config.users or {}
 local ROLES = {
   admin = nil, -- everything
   -- users: everything except changing the computer itself
-  user = { settings = false, terminal = false, lua = false, automation = false, monitors = false, devices = false, redstone = false },
+  user = { settings = false, terminal = false, lua = false, automation = false, monitors = false, devices = false, redstone = false, network = false, store = false },
   -- guests: only harmless apps
-  guest = { map = true, world = true, todo = true, images = true, hollywood = true, chat = true, calculator = true, timers = true, whatsnew = true, alerts = true, notes = true, browser = true },
+  guest = { map = true, world = true, todo = true, images = true, hollywood = true, chat = true, calculator = true, timers = true, whatsnew = true, alerts = true, notes = true, browser = true, messages = true },
 }
 local current = { name = nil, role = "admin" } -- name nil: the owner (config.user, set during setup)
 
@@ -434,6 +434,9 @@ local apps = {
   { id = "notes",     name = "Notes",     icon = "N:", bg = colors.white,     fg = colors.purple },
   { id = "whatsnew",  name = "Changes",   icon = "*!", bg = colors.magenta, fg = colors.white },
   { id = "alerts",    name = "Alerts",    icon = "\4", bg = colors.yellow,    fg = colors.black },
+  { id = "messages",  name = "Messages",  icon = "@>", bg = colors.cyan,      fg = colors.black },
+  { id = "network",   name = "Network",   icon = "<>", bg = colors.blue,      fg = colors.white },
+  { id = "store",     name = "App Store", icon = "+$", bg = colors.green,     fg = colors.black },
   { id = "settings",  name = "Settings",  icon = "**", bg = colors.lightGray, fg = colors.black },
 }
 if PROFILE and PROFILE.apps then
@@ -444,6 +447,23 @@ if PROFILE and PROFILE.apps then
   apps = kept
 end
 for _, a in ipairs(apps) do a.path = ROOT .. "/apps/" .. a.id .. ".lua" end
+
+-- Apps installed from the App Store live in /hollow/store and are listed in config.storeApps
+local function registerApps()
+  for i = #apps, 1, -1 do if apps[i].store then table.remove(apps, i) end end
+  -- they go just before Settings
+  local at = #apps + 1
+  for i, a in ipairs(apps) do if a.id == "settings" then at = i end end
+  for _, s in ipairs(config.storeApps or {}) do
+    local path = ROOT .. "/store/" .. s.id .. ".lua"
+    if fs.exists(path) then
+      table.insert(apps, at, { id = "store_" .. s.id, name = s.name, icon = tostring(s.icon or "??"),
+        bg = colors[s.bg] or colors.gray, fg = colors[s.fg] or colors.white, path = path, store = true })
+      at = at + 1
+    end
+  end
+end
+registerApps()
 
 -- Public API for apps -----------------------------------------------------------
 
@@ -459,6 +479,7 @@ hollow = {
   sha256 = sha256,
 }
 function hollow.saveConfig() saveConfig() end
+function hollow.registerApps() registerApps(); os.queueEvent("hollow_redraw") end
 function hollow.setPassword(pw) setPassword(pw) end
 function hollow.checkPassword(pw) return checkPassword(pw) end
 function hollow.hasPassword() return config.hash ~= nil end
@@ -580,6 +601,7 @@ local function main()
       { title = "Discord", path = svc .. "discord.lua" },
       { title = "Automation", path = svc .. "automation.lua" },
       { title = "Share", path = svc .. "share.lua" },
+      { title = "Network", path = svc .. "network.lua" },
       { title = "Timers", path = svc .. "timers.lua" },
       { title = "Sounds", path = svc .. "sounds.lua" },
       { title = "Radar", path = svc .. "radar.lua" },
@@ -617,11 +639,11 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.6.0",
+  version = "1.7.0",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
-  apps = { "base", "alerts", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "settings" },
-  services = { "Share", "Timers", "Sounds", "Map", "Updater" },
+  apps = { "base", "alerts", "messages", "network", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "settings" },
+  services = { "Share", "Network", "Timers", "Sounds", "Map", "Updater" },
   extraServices = { "Startapp" },
   defaults = {
     share = { receive = true },   -- show alerts from your base computers once a share code is set
@@ -2420,6 +2442,282 @@ while true do
   end
 end
 ]] },
+  { path = "hollow/apps/messages.lua", data = [[
+-- HollowOS Messages: send notes to other HollowOS users on your network, with receipts.
+-- Sent: one tick when it reached their computer, two when they've read it.
+local ui, theme, cfg = hollow.ui, hollow.theme, hollow.config
+local net = hollow.net
+local box = "inbox"
+local scroll = 0
+local open = nil -- the message being read
+local btns = {}
+local rows = {}
+
+if not net then
+  ui.clear(theme.bg); ui.header("Messages")
+  ui.text(2, 3, "The network service isn't running.", theme.err, theme.bg)
+  os.pullEvent("key")
+  return
+end
+
+local function who(m) return tostring(m.user or m.label or ("#" .. tostring(m.fromId))) end
+
+local function draw()
+  local w, h = term.getSize()
+  ui.clear(theme.bg)
+  ui.header("Messages", net.unread > 0 and (net.unread .. " new") or "")
+  rows = {}
+  if open then
+    local m = open
+    ui.text(2, 3, ui.trunc((box == "inbox" and ("From " .. who(m)) or ("To " .. (m.toLabel or (m.to and ("#" .. m.to) or "everyone")))), w - 2), theme.moon, theme.bg)
+    ui.text(2, 4, ui.trunc((m.time or "") .. "  day " .. tostring(m.day or "?"), w - 2), theme.dim, theme.bg)
+    for i, l in ipairs(ui.wrap(m.text or "", w - 3)) do
+      if 5 + i < h then ui.text(2, 5 + i, l, theme.text, theme.bg) end
+    end
+    ui.fill(1, h, w, 1, theme.panel)
+    local items = { { id = "back", label = "Back" } }
+    if box == "inbox" then items[#items + 1] = { id = "reply", label = "Reply", bg = theme.bar, fg = theme.text } end
+    btns = ui.buttonRow(2, h, items, w)
+    return
+  end
+  -- tabs
+  ui.fill(1, 2, w, 1, theme.panel)
+  local t1 = " Inbox" .. (net.unread > 0 and (" " .. net.unread) or "") .. " "
+  local t2 = " Sent "
+  ui.text(2, 2, t1, box == "inbox" and theme.onAccent or theme.text, box == "inbox" and theme.accent or theme.panel)
+  ui.text(3 + #t1, 2, t2, box == "sent" and theme.onAccent or theme.text, box == "sent" and theme.accent or theme.panel)
+  local tabs = { { id = "tab_inbox", x = 2, y = 2, w = #t1, h = 1 }, { id = "tab_sent", x = 3 + #t1, y = 2, w = #t2, h = 1 } }
+  local list = box == "inbox" and net.inbox or net.outbox
+  if not net.ready() then
+    for i, l in ipairs(ui.wrap("Set a network code first (Network app, or Alerts > Share), the same on every computer you want to message.", w - 3)) do
+      ui.text(2, 3 + i, l, theme.dim, theme.bg)
+    end
+  elseif #list == 0 then
+    ui.text(2, 4, box == "inbox" and "No messages yet." or "Nothing sent yet.", theme.dim, theme.bg)
+  end
+  local per = h - 4
+  scroll = math.max(0, math.min(scroll, math.max(0, #list - per)))
+  for i = 1, per do
+    local m = list[i + scroll]
+    if not m then break end
+    local y = 3 + i
+    local unread = box == "inbox" and not m.read
+    local mark = ""
+    if box == "sent" then mark = (m.state == "read" and "\251\251") or (m.state == "delivered" and "\251 ") or (m.state == "not sent" and "! " or "  ") end
+    local head = box == "inbox" and who(m) or (m.toLabel or (m.to and ("#" .. m.to) or "everyone"))
+    local right = (m.time or "")
+    ui.text(2, y, unread and "\7" or " ", theme.moon, theme.bg)
+    ui.text(3, y, ui.trunc(head, 12), unread and theme.text or theme.dim, theme.bg)
+    ui.text(16, y, ui.trunc(m.text or "", w - 16 - #right - 4), unread and theme.text or theme.dim, theme.bg)
+    if mark ~= "" then ui.text(w - #right - 3, y, mark, m.state == "read" and theme.ok or (m.state == "not sent" and theme.err or theme.dim), theme.bg) end
+    ui.text(w - #right, y, right, theme.dim, theme.bg)
+    rows[#rows + 1] = { m = m, x = 1, y = y, w = w, h = 1 }
+  end
+  ui.fill(1, h, w, 1, theme.panel)
+  btns = ui.buttonRow(2, h, { { id = "new", label = "New message" },
+    { id = "clear", label = "Clear " .. box, bg = theme.bar, fg = theme.text } }, w)
+  for _, t in ipairs(tabs) do btns[t.id] = t end
+end
+
+local function compose(toId)
+  if not net.ready() then ui.alert("Messages", "Set a network code first (Network app)."); return end
+  if not toId then
+    local peers = net.list()
+    local opts, ids = { "Everyone" }, { false }
+    for _, p in ipairs(peers) do
+      opts[#opts + 1] = (p.user or "?") .. " on " .. p.label .. (p.online and "" or " (offline)")
+      ids[#ids + 1] = p.id
+    end
+    local i = ui.choose("Send to", opts)
+    if not i then return end
+    toId = ids[i]
+  end
+  local text = ui.prompt("New message", nil, "")
+  if not text or text == "" then return end
+  local p = toId and net.peers[toId]
+  local m = net.message(toId or nil, text, p and ((p.user or "?") .. " on " .. p.label) or (toId and ("#" .. toId) or "everyone"))
+  hollow.notify(m.state == "not sent" and "Not sent: no modem or network code" or "Sent", 3)
+end
+
+local function act(id)
+  if id == "tab_inbox" then box = "inbox"; scroll = 0
+  elseif id == "tab_sent" then box = "sent"; scroll = 0
+  elseif id == "new" then compose()
+  elseif id == "clear" then
+    if ui.confirm("Clear", "Delete everything in " .. box .. "?", "Clear", true) then net.deleteAll(box == "inbox" and "inbox" or "outbox") end
+  elseif id == "back" then open = nil
+  elseif id == "reply" and open then
+    local to = open.fromId
+    open = nil
+    compose(to)
+  end
+end
+
+net.markRead()
+draw()
+while true do
+  local e, a, x, y = os.pullEvent()
+  if e == "hollow_messages" or e == "term_resize" then
+    if box == "inbox" and not open then net.markRead() end
+    draw()
+  elseif e == "mouse_click" then
+    local id = ui.hitAny(btns, x, y)
+    if id then act(id)
+    elseif not open then
+      for _, r in ipairs(rows) do if ui.hit(r, x, y) then open = r.m end end
+    end
+    draw()
+  elseif e == "mouse_scroll" then scroll = math.max(0, scroll + a); draw()
+  end
+end
+]] },
+  { path = "hollow/apps/network.lua", data = [[
+-- HollowOS Network: every HollowOS computer, pocket and display on your network code.
+-- Update, restart or restyle one or all of them from here.
+local ui, theme, cfg = hollow.ui, hollow.theme, hollow.config
+local net = hollow.net
+local sel, scroll = nil, 0
+local rows, btns = {}, {}
+
+if not net then
+  ui.clear(theme.bg); ui.header("Network")
+  ui.text(2, 3, "The network service isn't running.", theme.err, theme.bg)
+  os.pullEvent("key")
+  return
+end
+
+local function ago(s)
+  s = math.floor(s)
+  if s < 60 then return s .. "s" end
+  return math.floor(s / 60) .. "m"
+end
+
+local function setCode()
+  local v = ui.prompt("Network code", "Every computer with the same code is on your network (it's the same as the Share code in Alerts). Pick something other players won't guess:", cfg.share.code or "")
+  if v and v ~= "" then
+    cfg.share.code = v
+    hollow.saveConfig()
+    net.refresh()
+  end
+end
+
+local function draw()
+  local w, h = term.getSize()
+  ui.clear(theme.bg)
+  local list = net.list()
+  local online = 0
+  for _, p in ipairs(list) do if p.online then online = online + 1 end end
+  ui.header("Network", net.ready() and (online .. " online") or "not set up")
+  rows = {}
+  if not net.ready() then
+    local lines = ui.wrap("Give every HollowOS computer (and pocket) the same network code, and they'll show up here. They need a modem: wireless or ender modems for distance, or cables.", w - 3)
+    for i, l in ipairs(lines) do ui.text(2, 2 + i, l, theme.dim, theme.bg) end
+    ui.fill(1, h, w, 1, theme.panel)
+    btns = ui.buttonRow(2, h, { { id = "code", label = "Set network code" } }, w)
+    return
+  end
+  -- this computer first
+  ui.fill(1, 3, w, 1, theme.panel)
+  local mine = (os.getComputerLabel() or ("Computer #" .. os.getComputerID())) .. " (this one)"
+  ui.text(2, 3, ui.trunc(mine, w - 14), theme.moon, theme.panel)
+  local v = hollow.version
+  ui.text(w - #v, 3, v, theme.dim, theme.panel)
+  if #list == 0 then
+    local lines = ui.wrap(net.hasModem() and "No other computers yet. Set the same network code on them (Network or Alerts > Share)." or "No modem on this computer. Attach a wireless or ender modem.", w - 3)
+    for i, l in ipairs(lines) do ui.text(2, 4 + i, l, theme.dim, theme.bg) end
+  end
+  local per = h - 6
+  scroll = math.max(0, math.min(scroll, math.max(0, #list - per)))
+  for i = 1, per do
+    local p = list[i + scroll]
+    if not p then break end
+    local y = 4 + i
+    local on = sel == p.id
+    local bg = on and theme.accent or theme.bg
+    ui.fill(1, y, w, 1, bg)
+    ui.text(2, y, p.online and "\7" or "\7", p.online and (p.locked and theme.err or theme.ok) or theme.dim, bg)
+    local kind = p.pocket and "pocket" or (p.edition and p.edition:find("Display") and "display" or "")
+    local right = (p.version or "?") .. "  " .. (p.online and ago(os.clock() - p.seen) or "offline")
+    local left = p.label .. (p.user and ("  " .. p.user) or "") .. (kind ~= "" and ("  " .. kind) or "") .. (p.locked and "  LOCKDOWN" or "")
+    ui.text(4, y, ui.trunc(left, w - #right - 6), on and theme.onAccent or theme.text, bg)
+    ui.text(w - #right, y, right, on and theme.onAccent or theme.dim, bg)
+    rows[#rows + 1] = { id = p.id, x = 1, y = y, w = w, h = 1 }
+  end
+  ui.fill(1, h, w, 1, theme.panel)
+  local items = {}
+  if sel and net.peers[sel] then
+    items[#items + 1] = { id = "update1", label = "Update" }
+    items[#items + 1] = { id = "restart1", label = "Restart", bg = theme.bar, fg = theme.warn }
+    items[#items + 1] = { id = "msg1", label = "Message", bg = theme.bar, fg = theme.text }
+    items[#items + 1] = { id = "style1", label = "Copy my look", bg = theme.bar, fg = theme.text }
+  else
+    items[#items + 1] = { id = "updateall", label = "Update all" }
+    items[#items + 1] = { id = "styleall", label = "Copy my look to all", bg = theme.bar, fg = theme.text }
+    items[#items + 1] = { id = "more", label = "More", bg = theme.bar, fg = theme.text }
+  end
+  btns = ui.buttonRow(2, h, items, w)
+end
+
+local function myStyle()
+  return { scheme = theme.schemeId, accent = theme.accentId, layout = cfg.layout == "classic" and "classic" or "windows" }
+end
+
+local function act(id)
+  local p = sel and net.peers[sel]
+  if id == "code" then setCode()
+  elseif id == "update1" and p then
+    net.command(p.id, "update"); hollow.notify("Asked " .. p.label .. " to update", 3)
+  elseif id == "restart1" and p then
+    if ui.confirm("Restart", "Restart " .. p.label .. "?", "Restart", true) then net.command(p.id, "restart") end
+  elseif id == "msg1" and p then
+    local t = ui.prompt("Message " .. (p.user or p.label), nil, "")
+    if t and t ~= "" then net.message(p.id, t, (p.user or "?") .. " on " .. p.label); hollow.notify("Sent to " .. p.label, 3) end
+  elseif id == "style1" and p then
+    net.command(p.id, "style", myStyle()); hollow.notify("Sent your colours and layout to " .. p.label, 3)
+  elseif id == "updateall" then
+    if ui.confirm("Update all", "Ask every computer on the network to check for an update and install it?", "Update all") then
+      net.command(nil, "update"); hollow.notify("Asked every computer to update", 3)
+    end
+  elseif id == "styleall" then
+    if ui.confirm("Copy my look", "Give every computer on the network this computer's colours, accent and layout?", "Copy") then
+      net.command(nil, "style", myStyle())
+    end
+  elseif id == "more" then
+    local i = ui.choose("Network", {
+      "Network code: " .. (cfg.share.code and "set (change)" or "not set"),
+      "Remote control of this computer: " .. (cfg.share.control == false and "off" or "on"),
+      "Restart every computer",
+      "Look for computers now" })
+    if i == 1 then setCode()
+    elseif i == 2 then
+      cfg.share.control = (cfg.share.control == false) and nil or false
+      hollow.saveConfig()
+      hollow.notify(cfg.share.control == false and "Others can only ask this computer to update" or "Others can update, restart and restyle this computer", 4)
+    elseif i == 3 then
+      if ui.confirm("Restart all", "Restart every other computer on the network?", "Restart all", true) then net.command(nil, "restart") end
+    elseif i == 4 then net.refresh() end
+  end
+end
+
+draw()
+local timer = os.startTimer(5)
+while true do
+  local e, a, x, y = os.pullEvent()
+  if e == "hollow_network" or e == "term_resize" then draw()
+  elseif e == "timer" and a == timer then draw(); timer = os.startTimer(5)
+  elseif e == "mouse_click" then
+    local id = ui.hitAny(btns, x, y)
+    if id then act(id)
+    else
+      local hit = nil
+      for _, r in ipairs(rows) do if ui.hit(r, x, y) then hit = r.id end end
+      sel = (hit and hit ~= sel) and hit or nil
+    end
+    draw()
+  elseif e == "mouse_scroll" then scroll = math.max(0, scroll + a); draw()
+  end
+end
+]] },
   { path = "hollow/apps/notes.lua", data = [[
 -- HollowOS Notes: quick notes (coordinates, gate addresses, to-dos), kept in /hollow/data/notes
 -- so they go into backups too.
@@ -2811,6 +3109,147 @@ while true do
     end
     draw()
   elseif e == "term_resize" or e == "hollow_update" then draw()
+  end
+end
+]] },
+  { path = "hollow/apps/store.lua", data = [[
+-- HollowOS App Store: extra apps from the Darkmoon Hollow repo, installed into /hollow/store.
+-- Each download is checked against the index's SHA-256 before it's kept.
+local ui, theme, cfg = hollow.ui, hollow.theme, hollow.config
+local REPO = "Darkmoon-Hollow-Development/HollowOS"
+local BRANCH = "main"
+cfg.storeApps = cfg.storeApps or {}
+
+local index, err = nil, nil
+local sel, scroll = 1, 0
+local rows, btns = {}, {}
+
+local function raw(path) return "https://raw.githubusercontent.com/" .. REPO .. "/" .. BRANCH .. "/" .. path end
+
+local function get(url)
+  if not http then return nil, "HTTP is turned off in this server's CC: Tweaked config" end
+  local ok, res, e = pcall(http.get, { url = url, binary = true })
+  if not ok or not res then return nil, tostring(e or res or "no answer") end
+  local body = res.readAll()
+  res.close()
+  return body
+end
+
+local function installed(id)
+  for i, a in ipairs(cfg.storeApps) do if a.id == id then return i, a end end
+end
+
+local function load()
+  index, err = nil, nil
+  local body, e = get(raw("store/index.lua"))
+  if not body then err = "Couldn't reach the store: " .. tostring(e); return end
+  local t = textutils.unserialize(body:gsub("^%-%-[^\n]*\n", ""))
+  if type(t) ~= "table" then err = "The store's index is broken"; return end
+  index = t
+end
+
+local function draw()
+  local w, h = term.getSize()
+  ui.clear(theme.bg)
+  ui.header("App Store", index and (#index .. " apps") or "")
+  rows = {}
+  if not index then
+    local lines = ui.wrap(err or "Loading...", w - 3)
+    for i, l in ipairs(lines) do ui.text(2, 2 + i, l, err and theme.err or theme.dim, theme.bg) end
+    ui.fill(1, h, w, 1, theme.panel)
+    btns = ui.buttonRow(2, h, { { id = "reload", label = "Try again" } }, w)
+    return
+  end
+  local per = math.floor((h - 3) / 3)
+  sel = math.max(1, math.min(sel, #index))
+  if sel <= scroll then scroll = sel - 1 elseif sel > scroll + per then scroll = sel - per end
+  for i = 1, per do
+    local a = index[i + scroll]
+    if not a then break end
+    local y = 3 + (i - 1) * 3
+    local on = sel == i + scroll
+    local bg = on and theme.panel or theme.bg
+    ui.fill(1, y, w, 2, bg)
+    local abg, afg = colors[a.bg] or colors.gray, colors[a.fg] or colors.white
+    ui.fill(2, y, 4, 2, abg)
+    ui.text(3, y, tostring(a.icon):sub(1, 2), afg, abg)
+    ui.text(7, y, ui.trunc(a.name, w - 20), theme.text, bg)
+    local state = installed(a.id) and "installed" or ""
+    ui.text(w - #state, y, state, theme.ok, bg)
+    ui.text(7, y + 1, ui.trunc(a.desc or "", w - 8), theme.dim, bg)
+    rows[#rows + 1] = { idx = i + scroll, x = 1, y = y, w = w, h = 2 }
+  end
+  ui.fill(1, h, w, 1, theme.panel)
+  local a = index[sel]
+  local items = {}
+  if a then
+    if installed(a.id) then
+      items[#items + 1] = { id = "open", label = "Open" }
+      items[#items + 1] = { id = "update", label = "Update", bg = theme.bar, fg = theme.text }
+      items[#items + 1] = { id = "remove", label = "Remove", bg = theme.bar, fg = theme.err }
+    else
+      items[#items + 1] = { id = "install", label = "Install" }
+    end
+  end
+  items[#items + 1] = { id = "reload", label = "Refresh", bg = theme.bar, fg = theme.text }
+  btns = ui.buttonRow(2, h, items, w)
+end
+
+local function install(a)
+  local body, e = get(raw(a.path))
+  if not body then ui.alert("App Store", "Download failed: " .. tostring(e)); return end
+  if hollow.sha256(body) ~= a.sha256 then ui.alert("App Store", "The download didn't match the store's checksum, so it wasn't installed."); return end
+  if not fs.exists("/hollow/store") then fs.makeDir("/hollow/store") end
+  local f = fs.open("/hollow/store/" .. a.id .. ".lua", "wb")
+  f.write(body)
+  f.close()
+  local i = installed(a.id)
+  local entry = { id = a.id, name = a.name, icon = a.icon, bg = a.bg, fg = a.fg, sha256 = a.sha256 }
+  if i then cfg.storeApps[i] = entry else cfg.storeApps[#cfg.storeApps + 1] = entry end
+  hollow.saveConfig()
+  hollow.registerApps()
+  hollow.notify(a.name .. " installed: it's on the desktop and in Start", 4)
+end
+
+local function act(id)
+  local a = index and index[sel]
+  if id == "reload" then index = nil; err = nil; draw(); load()
+  elseif id == "install" and a then install(a)
+  elseif id == "update" and a then install(a)
+  elseif id == "open" and a then hollow.open("store_" .. a.id)
+  elseif id == "remove" and a then
+    if ui.confirm("Remove", "Remove " .. a.name .. "?", "Remove", true) then
+      local i = installed(a.id)
+      if i then table.remove(cfg.storeApps, i) end
+      if fs.exists("/hollow/store/" .. a.id .. ".lua") then fs.delete("/hollow/store/" .. a.id .. ".lua") end
+      hollow.saveConfig()
+      hollow.registerApps()
+    end
+  end
+end
+
+draw()
+load()
+draw()
+while true do
+  local e, a, x, y = os.pullEvent()
+  if e == "term_resize" then draw()
+  elseif e == "mouse_click" then
+    local id = ui.hitAny(btns, x, y)
+    if id then act(id)
+    else
+      for _, r in ipairs(rows) do
+        if ui.hit(r, x, y) then
+          if sel == r.idx then act(installed(index[sel].id) and "open" or "install") else sel = r.idx end
+        end
+      end
+    end
+    draw()
+  elseif e == "mouse_scroll" then sel = sel + a; draw()
+  elseif e == "key" then
+    if a == keys.down then sel = sel + 1 elseif a == keys.up then sel = sel - 1
+    elseif a == keys.enter and index and index[sel] then act(installed(index[sel].id) and "open" or "install") end
+    draw()
   end
 end
 ]] },
@@ -3342,6 +3781,20 @@ end
   { path = "hollow/lib/changelog.lua", data = [[
 -- HollowOS Pocket changelog, newest first.
 return {
+  {
+    version = "1.7.0",
+    summary = "Your HollowOS network in one place: see every computer, update or restart them, copy your look to all of them, and message other users. Plus the App Store.",
+    added = {
+      { "Network", "A new app listing every HollowOS computer, pocket and display with your network code (the same as the Share code): who's signed in, the version, and whether it's online. Update, restart, message or copy your colours and layout to one computer, or to all of them at once." },
+      { "Messages", "Send messages to other HollowOS users on your network (or everyone). Sent messages show one tick when they arrive and two when they've been read; new ones pop up." },
+      { "App Store", "Install extra apps from the Darkmoon Hollow repo: Snake, Big Clock and Dice to start with. They appear on the desktop and in Start, and can be updated or removed." },
+      { "Remote control setting", "Network > More > Remote control: turn it off and other computers can only ask this one to check for updates." },
+    },
+    changed = {
+      { "Colour schemes", "Changing the colours now also recolours apps that are already open." },
+    },
+    removed = {},
+  },
   {
     version = "1.6.0",
     summary = "A fix for pop-ups.",
@@ -6123,10 +6576,14 @@ return function(env)
 
       elseif e == "hollow_restyle" then
         -- new colour scheme: the screen, apps and monitors all draw again
+        theme.apply(native)
         for _, p in ipairs(procs) do
+          theme.apply(p.win) -- each window keeps its own copy of the colours
           p.win.setBackgroundColour(theme.bg); p.win.clear()
           resume(p, { "term_resize", n = 1 })
         end
+        for _, sv in ipairs(services) do if sv.win then theme.apply(sv.win) end end
+        if locker then theme.apply(locker.win) end
         wm.redraw()
 
       elseif e == "hollow_layout" then
@@ -6334,6 +6791,186 @@ while true do
   elseif e == "playerJoin" or e == "playerLeave" or e == "playerChangedDimension"
       or e == "peripheral" or e == "peripheral_detach" then
     last.players = -100
+  end
+end
+]] },
+  { path = "hollow/services/network.lua", data = [[
+-- HollowOS service: your network of HollowOS computers (and pockets and displays) over rednet.
+-- Every computer with the same network code (the Share code in Alerts) says hello every 15 seconds,
+-- so the Network app can list them; they can be updated, restarted or restyled from one place,
+-- and users can send each other messages with delivered and read receipts.
+
+local PROTOCOL = "hollow_net"
+local HELLO = 15
+local cfg = hollow.config
+cfg.share = cfg.share or {}
+
+local net = { peers = {}, inbox = {}, outbox = {}, unread = 0 }
+hollow.net = net
+
+local BOX = "/hollow/data/messages.db"
+
+local function save()
+  local f = fs.open(BOX, "w")
+  if f then f.write(textutils.serialize({ inbox = net.inbox, outbox = net.outbox })); f.close() end
+end
+local function load()
+  local f = fs.open(BOX, "r")
+  if not f then return end
+  local t = textutils.unserialize(f.readAll() or "")
+  f.close()
+  if type(t) == "table" then net.inbox, net.outbox = t.inbox or {}, t.outbox or {} end
+  net.unread = 0
+  for _, m in ipairs(net.inbox) do if not m.read then net.unread = net.unread + 1 end end
+end
+
+local function code() return cfg.share.code end
+function net.ready() return code() ~= nil and code() ~= "" end
+
+local function openModems()
+  for _, n in ipairs(peripheral.getNames()) do
+    if peripheral.getType(n) == "modem" and not rednet.isOpen(n) then pcall(rednet.open, n) end
+  end
+  return rednet.isOpen()
+end
+function net.hasModem() return openModems() end
+
+local function label() return os.getComputerLabel() or ("Computer #" .. os.getComputerID()) end
+local function me() return (hollow.user and hollow.user()) or cfg.user or "?" end
+
+local function send(to, msg)
+  if not net.ready() or not openModems() then return false end
+  msg.code = code()
+  msg.from = os.getComputerID()
+  if to then rednet.send(to, msg, PROTOCOL) else rednet.broadcast(msg, PROTOCOL) end
+  return true
+end
+
+local function hello()
+  send(nil, { type = "hello", label = label(), user = me(), version = hollow.version, edition = hollow.name,
+    pocket = pocket ~= nil, uptime = math.floor(os.clock()), locked = hollow.security and hollow.security.locked or false })
+end
+
+-- Commands to another computer (or nil for all of them): "update", "restart", or
+-- "style" with { scheme, accent, layout }
+function net.command(to, cmd, args)
+  return send(to, { type = "cmd", cmd = cmd, args = args })
+end
+
+-- A message to a computer id (or nil for everyone). Returns the message.
+function net.message(to, text, toLabel)
+  local m = { toLabel = toLabel, mid = os.getComputerID() .. "-" .. os.epoch("utc"), to = to, text = text, user = me(),
+    time = textutils.formatTime(os.time(), false), day = os.day(), state = "sent" }
+  if not send(to, { type = "msg", mid = m.mid, text = text, user = m.user, label = label(), time = m.time, day = m.day, all = to == nil }) then
+    m.state = "not sent"
+  end
+  table.insert(net.outbox, 1, m)
+  while #net.outbox > 50 do table.remove(net.outbox) end
+  save()
+  os.queueEvent("hollow_messages")
+  return m
+end
+
+-- Mark every message as read (and tell the senders)
+function net.markRead()
+  local changed = false
+  for _, m in ipairs(net.inbox) do
+    if not m.read then
+      m.read = true
+      changed = true
+      send(m.fromId, { type = "read", mid = m.mid })
+    end
+  end
+  net.unread = 0
+  if changed then save(); os.queueEvent("hollow_messages") end
+end
+
+function net.deleteAll(which)
+  if which == "inbox" then net.inbox = {} else net.outbox = {} end
+  save()
+  os.queueEvent("hollow_messages")
+end
+
+local function onMessage(id, m)
+  if type(m) ~= "table" or m.code ~= code() or id == os.getComputerID() then return end
+  if m.type == "hello" then
+    net.peers[id] = { id = id, label = tostring(m.label or id), user = m.user, version = m.version, edition = m.edition,
+      pocket = m.pocket, uptime = m.uptime, locked = m.locked, seen = os.clock() }
+    os.queueEvent("hollow_network")
+  elseif m.type == "hello?" then
+    hello()
+  elseif m.type == "cmd" then
+    -- "Remote control: off" in the Network app refuses everything but update checks
+    if cfg.share.control == false and m.cmd ~= "update" then return end
+    local who = (net.peers[id] and net.peers[id].label) or ("#" .. id)
+    if hollow.security then pcall(hollow.security.addLog, "Network: " .. tostring(m.cmd) .. " from " .. who, "info") end
+    if m.cmd == "update" and hollow.updater then
+      hollow.notify("Checking for updates (asked by " .. who .. ")", 4)
+      hollow.updater.check(true)
+    elseif m.cmd == "restart" then
+      hollow.notify("Restarting (asked by " .. who .. ")", 3)
+      sleep(2)
+      os.reboot()
+    elseif m.cmd == "style" and type(m.args) == "table" then
+      if m.args.layout then cfg.layout = (m.args.layout == "classic") and "classic" or nil; hollow.saveConfig(); os.queueEvent("hollow_layout") end
+      if m.args.accent then hollow.setAccent(m.args.accent) end
+      if m.args.scheme then hollow.setScheme(m.args.scheme) end
+    end
+  elseif m.type == "msg" and type(m.text) == "string" then
+    for _, x in ipairs(net.inbox) do if x.mid == m.mid then return end end
+    table.insert(net.inbox, 1, { mid = m.mid, fromId = id, user = m.user, label = m.label, text = m.text:sub(1, 500),
+      time = m.time, day = m.day, all = m.all })
+    while #net.inbox > 50 do table.remove(net.inbox) end
+    net.unread = net.unread + 1
+    save()
+    send(id, { type = "delivered", mid = m.mid })
+    hollow.notify("Message from " .. tostring(m.user or m.label) .. ": " .. m.text:sub(1, 80), 6)
+    os.queueEvent("hollow_messages")
+  elseif (m.type == "delivered" or m.type == "read") and m.mid then
+    for _, x in ipairs(net.outbox) do
+      if x.mid == m.mid then
+        x.readers = x.readers or {}
+        if m.type == "read" then x.state = "read"; x.readers[id] = "read"
+        elseif x.state ~= "read" then x.state = "delivered"; x.readers[id] = x.readers[id] or "delivered" end
+      end
+    end
+    save()
+    os.queueEvent("hollow_messages")
+  end
+end
+
+-- The list of computers heard from in the last minute, newest first
+function net.list()
+  local out = {}
+  for id, p in pairs(net.peers) do
+    p.online = os.clock() - p.seen < HELLO * 4
+    out[#out + 1] = p
+  end
+  table.sort(out, function(a, b)
+    if a.online ~= b.online then return a.online end
+    return a.label:lower() < b.label:lower()
+  end)
+  return out
+end
+
+function net.refresh()
+  send(nil, { type = "hello?" })
+  hello()
+end
+
+load()
+openModems()
+hello()
+local timer = os.startTimer(HELLO)
+while true do
+  local e, a, b, c = os.pullEvent()
+  if e == "timer" and a == timer then
+    hello()
+    timer = os.startTimer(HELLO)
+  elseif e == "rednet_message" and c == PROTOCOL then
+    onMessage(a, b)
+  elseif e == "peripheral" then
+    openModems()
   end
 end
 ]] },
