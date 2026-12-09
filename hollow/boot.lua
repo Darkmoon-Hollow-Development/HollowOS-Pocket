@@ -2,7 +2,7 @@
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.32.1"
+local VERSION = "1.33.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -83,7 +83,7 @@ local ROLES = {
   -- users: everything except changing the computer itself
   user = { settings = false, terminal = false, lua = false, automation = false, monitors = false, devices = false, redstone = false, network = false, store = false },
   -- guests: only harmless apps
-  guest = { map = true, world = true, todo = true, images = true, hollywood = true, chat = true, calculator = true, timers = true, whatsnew = true, alerts = true, notes = true, browser = true, messages = true, quests = true },
+  guest = { map = true, world = true, todo = true, images = true, hollywood = true, chat = true, calculator = true, timers = true, whatsnew = true, alerts = true, notes = true, browser = true, messages = true, quests = true, calendar = true },
 }
 local current = { name = nil, role = "admin" } -- name nil: the owner (config.user, set during setup)
 
@@ -254,6 +254,14 @@ local function loginCard(title, sub)
   end
   local a = hollow and hollow.automation
   if a and #a.intruders > 0 then bits[#bits + 1] = { "Intruder: " .. a.intruders[1], theme.err } end
+  local net = hollow and hollow.net
+  if net and net.unread and net.unread > 0 then bits[#bits + 1] = { net.unread .. " message" .. (net.unread == 1 and "" or "s"), colors.cyan } end
+  if hollow and (hollow.questsReady or 0) > 0 then bits[#bits + 1] = { hollow.questsReady .. " quest" .. (hollow.questsReady == 1 and "" or "s") .. " ready", colors.yellow } end
+  -- the day and time above the card, like a Windows lock screen
+  if hollow and cy >= 3 then
+    local t = textutils.formatTime(os.time(), false) .. "  Day " .. os.day()
+    ui.text(math.floor((W - #t) / 2) + 1, math.max(1, cy - 2), t, theme.text, theme.bg)
+  end
   if #bits > 0 then
     ui.fill(1, H, W, 1, theme.bar)
     local x = 2
@@ -427,6 +435,7 @@ local apps = {
   { id = "notes",     name = "Notes",     icon = "N:", bg = colors.white,     fg = colors.purple },
   { id = "whatsnew",  name = "Changes",   icon = "*!", bg = colors.magenta, fg = colors.white },
   { id = "alerts",    name = "Alerts",    icon = "\4", bg = colors.yellow,    fg = colors.black },
+  { id = "calendar",  name = "Calendar",  icon = "31", bg = colors.red,       fg = colors.white },
   { id = "quests",    name = "Quests",    icon = "!?", bg = colors.orange,    fg = colors.black },
   { id = "messages",  name = "Messages",  icon = "@>", bg = colors.cyan,      fg = colors.black },
   { id = "network",   name = "Network",   icon = "<>", bg = colors.blue,      fg = colors.white },
@@ -600,6 +609,7 @@ local function main()
       { title = "Sounds", path = svc .. "sounds.lua" },
       { title = "Radar", path = svc .. "radar.lua" },
       { title = "Quests", path = svc .. "quests.lua" },
+      { title = "Calendar", path = svc .. "calendar.lua" },
       { title = "Turtle", path = svc .. "turtleagent.lua" },
       { title = "Updater", path = svc .. "updater.lua" },
    }),

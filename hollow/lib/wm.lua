@@ -608,6 +608,48 @@ return function(env)
   -- Menu ---------------------------------------------------------------------
 
   local menuFilter = ""
+  -- Start search finds more than apps: settings, your files (on the computer and disks) and quests
+  local SETTINGS = { "Accent colour", "Colours", "Layout", "Disk space", "Wallpaper", "Accounts", "Password",
+    "Auto-lock", "Sounds", "Backup to disk", "Updates", "Name" }
+  local TEXT = { lua = true, txt = true, md = true, json = true, cfg = true, log = true }
+  local function searchMore(q, out)
+    for _, n in ipairs(SETTINGS) do
+      if n:lower():find(q, 1, true) then out[#out + 1] = { label = "Settings: " .. n, action = "s_settings" } end
+    end
+    -- files: everything but the system folders, a few levels down
+    local found, seen = 0, 0
+    local function walk(dir, depth)
+      if depth > 4 or found >= 5 or seen > 400 then return end
+      local ok, list = pcall(fs.list, dir)
+      if not ok then return end
+      for _, n in ipairs(list) do
+        local p = fs.combine(dir, n)
+        seen = seen + 1
+        if p ~= "rom" and p ~= "hollow" and not p:match("^disk%d*/hollow/trash") then
+          local isDir = fs.isDir(p)
+          if n:lower():find(q, 1, true) and found < 5 then
+            found = found + 1
+            out[#out + 1] = { label = (isDir and "Folder: " or "File: ") .. n, action = "s_file", path = "/" .. p, isDir = isDir }
+          end
+          if isDir then walk(p, depth + 1) end
+        end
+      end
+    end
+    walk("", 1)
+    local qb = hollow.questbook
+    if qb and qb.index then
+      local n = 0
+      for _, c in pairs(qb.chapters or {}) do
+        for _, quest in ipairs(c.quests or {}) do
+          if n < 4 and quest.title:lower():find(q, 1, true) then
+            n = n + 1
+            out[#out + 1] = { label = "Quest: " .. quest.title, action = "s_quests" }
+          end
+        end
+      end
+    end
+  end
+
   local function openMenu()
     local appItems, actions = {}, {}
     local q = menuFilter:lower()
@@ -616,6 +658,7 @@ return function(env)
         appItems[#appItems + 1] = { label = a.name, app = a }
       end
     end
+    if #q >= 2 then searchMore(q, appItems) end
     if q == "" then
       actions[#actions + 1] = { label = "Desktop", action = "desktop" }
       local hidden = 0
@@ -640,7 +683,7 @@ return function(env)
       -- what's been typed, as the first row
       items[#items + 1] = { search = true, label = "> " .. menuFilter .. "_", x = 1, y = 2, w = colW, color = theme.moon }
       top = 3
-      if #appItems == 0 then items[#items + 1] = { label = "No app matches", x = 1, y = 3, w = colW, color = theme.dim, inert = true } end
+      if #appItems == 0 then items[#items + 1] = { label = "Nothing matches", x = 1, y = 3, w = colW, color = theme.dim, inert = true } end
     end
     local per = math.max(1, H - top)
     local maxCols = math.max(1, math.floor(W / colW))
@@ -858,6 +901,15 @@ return function(env)
       for _, p in ipairs(procs) do if p.title == "Alerts" then focus(p); return end end
       wm.openApp("alerts")
     elseif action == "w_open" then wm.openApp(it.app_)
+    elseif action == "s_settings" then wm.openApp("settings")
+    elseif action == "s_quests" then wm.openApp("quests")
+    elseif action == "s_file" then
+      local ext = it.path:match("%.(%w+)$")
+      ext = ext and ext:lower()
+      if it.isDir then wm.openApp("files", it.path)
+      elseif ext and TEXT[ext] then wm.openApp("editor", it.path)
+      elseif ext == "png" or ext == "bimg" or ext == "nfp" then wm.openApp("images")
+      else wm.openApp("files", fs.getDir(it.path) == "" and "/" or ("/" .. fs.getDir(it.path))) end
     elseif action == "q_settings" then wm.openApp("settings")
     elseif action == "q_shot" then menu = nil; wm.redraw(); pendingShot = true
     elseif action == "t_open" then wm.openApp(it.appId)
@@ -1074,9 +1126,9 @@ return function(env)
             if menuFilter == "" then closeMenu() else menuFilter = menuFilter:sub(1, -2); openMenu() end
           elseif e == "key" and (ev[2] == keys.enter or ev[2] == keys.numPadEnter) then
             local first
-            for _, it in ipairs(menu.items) do if it.app then first = it.app; break end end
+            for _, it in ipairs(menu.items) do if it.app or (it.action and not it.inert and not it.search) then first = it; break end end
             closeMenu()
-            if first then wm.openApp(first.id) end
+            if first and first.app then wm.openApp(first.app.id) elseif first then doAction(first.action, first) end
           elseif e == "key" and (ev[2] == keys.tab or ev[2] == keys.delete or ev[2] == keys.up or ev[2] == keys.down
               or ev[2] == keys.left or ev[2] == keys.right or ev[2] == keys.home) then
             closeMenu()

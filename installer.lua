@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.10.1 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.11.0 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.10.1"
+local VERSION = "1.11.0"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.32.1"
+local VERSION = "1.33.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -91,7 +91,7 @@ local ROLES = {
   -- users: everything except changing the computer itself
   user = { settings = false, terminal = false, lua = false, automation = false, monitors = false, devices = false, redstone = false, network = false, store = false },
   -- guests: only harmless apps
-  guest = { map = true, world = true, todo = true, images = true, hollywood = true, chat = true, calculator = true, timers = true, whatsnew = true, alerts = true, notes = true, browser = true, messages = true, quests = true },
+  guest = { map = true, world = true, todo = true, images = true, hollywood = true, chat = true, calculator = true, timers = true, whatsnew = true, alerts = true, notes = true, browser = true, messages = true, quests = true, calendar = true },
 }
 local current = { name = nil, role = "admin" } -- name nil: the owner (config.user, set during setup)
 
@@ -262,6 +262,14 @@ local function loginCard(title, sub)
   end
   local a = hollow and hollow.automation
   if a and #a.intruders > 0 then bits[#bits + 1] = { "Intruder: " .. a.intruders[1], theme.err } end
+  local net = hollow and hollow.net
+  if net and net.unread and net.unread > 0 then bits[#bits + 1] = { net.unread .. " message" .. (net.unread == 1 and "" or "s"), colors.cyan } end
+  if hollow and (hollow.questsReady or 0) > 0 then bits[#bits + 1] = { hollow.questsReady .. " quest" .. (hollow.questsReady == 1 and "" or "s") .. " ready", colors.yellow } end
+  -- the day and time above the card, like a Windows lock screen
+  if hollow and cy >= 3 then
+    local t = textutils.formatTime(os.time(), false) .. "  Day " .. os.day()
+    ui.text(math.floor((W - #t) / 2) + 1, math.max(1, cy - 2), t, theme.text, theme.bg)
+  end
   if #bits > 0 then
     ui.fill(1, H, W, 1, theme.bar)
     local x = 2
@@ -435,6 +443,7 @@ local apps = {
   { id = "notes",     name = "Notes",     icon = "N:", bg = colors.white,     fg = colors.purple },
   { id = "whatsnew",  name = "Changes",   icon = "*!", bg = colors.magenta, fg = colors.white },
   { id = "alerts",    name = "Alerts",    icon = "\4", bg = colors.yellow,    fg = colors.black },
+  { id = "calendar",  name = "Calendar",  icon = "31", bg = colors.red,       fg = colors.white },
   { id = "quests",    name = "Quests",    icon = "!?", bg = colors.orange,    fg = colors.black },
   { id = "messages",  name = "Messages",  icon = "@>", bg = colors.cyan,      fg = colors.black },
   { id = "network",   name = "Network",   icon = "<>", bg = colors.blue,      fg = colors.white },
@@ -608,6 +617,7 @@ local function main()
       { title = "Sounds", path = svc .. "sounds.lua" },
       { title = "Radar", path = svc .. "radar.lua" },
       { title = "Quests", path = svc .. "quests.lua" },
+      { title = "Calendar", path = svc .. "calendar.lua" },
       { title = "Turtle", path = svc .. "turtleagent.lua" },
       { title = "Updater", path = svc .. "updater.lua" },
    }),
@@ -642,11 +652,11 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.10.1",
+  version = "1.11.0",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
-  apps = { "base", "quests", "alerts", "messages", "network", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "trash", "settings" },
-  services = { "Share", "Network", "Timers", "Sounds", "Map", "Updater" },
+  apps = { "base", "quests", "calendar", "alerts", "messages", "network", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "trash", "settings" },
+  services = { "Share", "Network", "Calendar", "Timers", "Sounds", "Map", "Updater" },
   extraServices = { "Startapp" },
   defaults = {
     share = { receive = true },   -- show alerts from your base computers once a share code is set
@@ -1137,6 +1147,119 @@ while true do
     elseif a == keys.backspace then press("<"); draw()
     elseif a == keys.delete then press("C"); draw() end
   elseif e == "term_resize" then draw()
+  end
+end
+]] },
+  { path = "hollow/apps/calendar.lua", data = [[
+-- HollowOS Calendar: events on Minecraft days, with reminders. The next two weeks at the top,
+-- what's coming up underneath.
+local ui, theme, cfg = hollow.ui, hollow.theme, hollow.config
+local C = hollow.calendar
+local btns, rows, cells = {}, {}, {}
+local sel = nil
+local pickDay = nil
+
+if not C then
+  ui.clear(theme.bg); ui.header("Calendar")
+  ui.text(2, 3, "The calendar service isn't running.", theme.err, theme.bg)
+  os.pullEvent("key")
+  return
+end
+
+local function clockOf(hours)
+  local h = math.floor(hours)
+  local m = math.floor((hours - h) * 60 + 0.5)
+  if m == 60 then h, m = h + 1, 0 end
+  return string.format("%02d:%02d", h % 24, m)
+end
+
+local function draw()
+  local w, h = term.getSize()
+  ui.clear(theme.bg)
+  local today = os.day()
+  ui.header("Calendar", "Day " .. today .. ", " .. textutils.formatTime(os.time(), false))
+  -- two weeks: 7 columns
+  local cw = math.max(4, math.floor((w - 2) / 7))
+  local up = C.upcoming()
+  local has = {}
+  for _, u in ipairs(up) do has[math.floor(u.at)] = (has[math.floor(u.at)] or 0) + 1 end
+  cells = {}
+  for r = 0, 1 do
+    for c = 0, 6 do
+      local d = today + r * 7 + c
+      local x, y = 2 + c * cw, 3 + r * 2
+      local isToday = d == today
+      local isPick = d == pickDay
+      local bg = isPick and theme.accent or (isToday and theme.panel or theme.bg)
+      ui.fill(x, y, cw - 1, 1, bg)
+      local label = tostring(d)
+      ui.text(x, y, ui.trunc(label, cw - 2), isPick and theme.onAccent or (isToday and theme.moon or theme.text), bg)
+      if has[d] then ui.text(x + cw - 2, y, "\7", colors.yellow, bg) end
+      cells[#cells + 1] = { day = d, x = x, y = y, w = cw - 1, h = 1 }
+    end
+  end
+  -- upcoming
+  local y0 = 8
+  ui.fill(1, y0 - 1, w, 1, theme.panel)
+  ui.text(2, y0 - 1, pickDay and ("Day " .. pickDay) or "Coming up", theme.moon, theme.panel)
+  rows = {}
+  local list = {}
+  for _, u in ipairs(up) do
+    if not pickDay or math.floor(u.at) == pickDay then list[#list + 1] = u end
+  end
+  if #list == 0 then ui.text(2, y0 + 1, pickDay and "Nothing that day." or "Nothing planned. Press New event.", theme.dim, theme.bg) end
+  for i = 1, h - y0 - 1 do
+    local u = list[i]
+    if not u then break end
+    local y = y0 + i - 1
+    local on = sel == u.e.id
+    local bg = on and theme.accent or theme.bg
+    ui.fill(1, y, w, 1, bg)
+    local d = math.floor(u.at)
+    local when = (d == today and "Today" or (d == today + 1 and "Tomorrow" or ("Day " .. d))) .. " " .. clockOf((u.at - d) * 24)
+    ui.text(2, y, when, on and theme.onAccent or theme.moon, bg)
+    local rep = (u.e["repeat"] == "daily" and " (daily)") or (u.e["repeat"] == "weekly" and " (weekly)") or ""
+    ui.text(2 + #when + 2, y, ui.trunc(u.e.title .. rep, w - #when - 5), on and theme.onAccent or theme.text, bg)
+    rows[#rows + 1] = { id = u.e.id, x = 1, y = y, w = w, h = 1 }
+  end
+  ui.fill(1, h, w, 1, theme.panel)
+  local items = { { id = "new", label = "New event" } }
+  if sel then items[#items + 1] = { id = "delete", label = "Delete", bg = theme.bar, fg = theme.err } end
+  if pickDay then items[#items + 1] = { id = "all", label = "Show all", bg = theme.bar, fg = theme.text } end
+  btns = ui.buttonRow(2, h, items, w)
+end
+
+local function new()
+  local title = ui.prompt("New event", "What is it? (like \"Raid night\" or \"Harvest\")", "")
+  if not title or title == "" then return end
+  local day = tonumber(ui.prompt("New event", "Which Minecraft day? Today is day " .. os.day() .. ".", tostring(pickDay or os.day())) or "")
+  if not day then return end
+  local tm = C.parseTime(ui.prompt("New event", "What time? (24 hour, like 18:00; sunset is about 18:00)", "18:00"))
+  if not tm then ui.alert("Calendar", "That time didn't make sense. Use hh:mm, like 18:30."); return end
+  local r = ui.choose("Repeat", { "Just once", "Every day", "Every week" }) or 1
+  local warn = ({ 0, 1, 3 })[ui.choose("Remind me before", { "Only when it starts", "An hour before (game time)", "3 hours before" }) or 1]
+  C.add({ title = title, day = math.floor(day), time = tm, ["repeat"] = ({ "none", "daily", "weekly" })[r], warn = warn })
+  hollow.notify("Added: " .. title, 3)
+end
+
+draw()
+local timer = os.startTimer(5)
+while true do
+  local e, a, x, y = os.pullEvent()
+  if e == "hollow_calendar" or e == "term_resize" then draw()
+  elseif e == "timer" and a == timer then draw(); timer = os.startTimer(5)
+  elseif e == "mouse_click" then
+    local id = ui.hitAny(btns, x, y)
+    if id == "new" then new()
+    elseif id == "delete" and sel then C.remove(sel); sel = nil
+    elseif id == "all" then pickDay = nil
+    else
+      for _, c in ipairs(cells) do if ui.hit(c, x, y) then pickDay = (pickDay == c.day) and nil or c.day end end
+      local hit = nil
+      for _, r in ipairs(rows) do if ui.hit(r, x, y) then hit = r.id end end
+      if hit then sel = (sel == hit) and nil or hit end
+    end
+    draw()
   end
 end
 ]] },
@@ -4336,6 +4459,20 @@ end
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.11.0",
+    summary = "Start searches everything, a new Calendar app with reminders, a richer lock screen, and two more games in the App Store.",
+    added = {
+      { "Search everything", "Typing in Start now finds settings, your files and folders (on the computer and disks) and quests, as well as apps. Files open in the right app: text in the Editor, pictures in Images, anything else in Files." },
+      { "Calendar", "Plan events on Minecraft days and times, once, daily or weekly. A pop-up and chime tell you when one starts, and optionally an hour or 3 (game time) before. The next two weeks show at the top; tap a day to see just that day." },
+      { "App Store games", "2048 and Minesweeper." },
+      { "Lock screen", "The lock screen shows the time and day above the card, and new messages and ready quests along the bottom." },
+    },
+    changed = {
+      { "Start search", "Enter opens the first result of any kind, and an empty search says \"Nothing matches\"." },
+    },
+    removed = {},
+  },
+  {
     version = "1.10.1",
     summary = "The Widgets button shows on pocket-sized screens too.",
     added = {},
@@ -7399,6 +7536,48 @@ return function(env)
   -- Menu ---------------------------------------------------------------------
 
   local menuFilter = ""
+  -- Start search finds more than apps: settings, your files (on the computer and disks) and quests
+  local SETTINGS = { "Accent colour", "Colours", "Layout", "Disk space", "Wallpaper", "Accounts", "Password",
+    "Auto-lock", "Sounds", "Backup to disk", "Updates", "Name" }
+  local TEXT = { lua = true, txt = true, md = true, json = true, cfg = true, log = true }
+  local function searchMore(q, out)
+    for _, n in ipairs(SETTINGS) do
+      if n:lower():find(q, 1, true) then out[#out + 1] = { label = "Settings: " .. n, action = "s_settings" } end
+    end
+    -- files: everything but the system folders, a few levels down
+    local found, seen = 0, 0
+    local function walk(dir, depth)
+      if depth > 4 or found >= 5 or seen > 400 then return end
+      local ok, list = pcall(fs.list, dir)
+      if not ok then return end
+      for _, n in ipairs(list) do
+        local p = fs.combine(dir, n)
+        seen = seen + 1
+        if p ~= "rom" and p ~= "hollow" and not p:match("^disk%d*/hollow/trash") then
+          local isDir = fs.isDir(p)
+          if n:lower():find(q, 1, true) and found < 5 then
+            found = found + 1
+            out[#out + 1] = { label = (isDir and "Folder: " or "File: ") .. n, action = "s_file", path = "/" .. p, isDir = isDir }
+          end
+          if isDir then walk(p, depth + 1) end
+        end
+      end
+    end
+    walk("", 1)
+    local qb = hollow.questbook
+    if qb and qb.index then
+      local n = 0
+      for _, c in pairs(qb.chapters or {}) do
+        for _, quest in ipairs(c.quests or {}) do
+          if n < 4 and quest.title:lower():find(q, 1, true) then
+            n = n + 1
+            out[#out + 1] = { label = "Quest: " .. quest.title, action = "s_quests" }
+          end
+        end
+      end
+    end
+  end
+
   local function openMenu()
     local appItems, actions = {}, {}
     local q = menuFilter:lower()
@@ -7407,6 +7586,7 @@ return function(env)
         appItems[#appItems + 1] = { label = a.name, app = a }
       end
     end
+    if #q >= 2 then searchMore(q, appItems) end
     if q == "" then
       actions[#actions + 1] = { label = "Desktop", action = "desktop" }
       local hidden = 0
@@ -7431,7 +7611,7 @@ return function(env)
       -- what's been typed, as the first row
       items[#items + 1] = { search = true, label = "> " .. menuFilter .. "_", x = 1, y = 2, w = colW, color = theme.moon }
       top = 3
-      if #appItems == 0 then items[#items + 1] = { label = "No app matches", x = 1, y = 3, w = colW, color = theme.dim, inert = true } end
+      if #appItems == 0 then items[#items + 1] = { label = "Nothing matches", x = 1, y = 3, w = colW, color = theme.dim, inert = true } end
     end
     local per = math.max(1, H - top)
     local maxCols = math.max(1, math.floor(W / colW))
@@ -7649,6 +7829,15 @@ return function(env)
       for _, p in ipairs(procs) do if p.title == "Alerts" then focus(p); return end end
       wm.openApp("alerts")
     elseif action == "w_open" then wm.openApp(it.app_)
+    elseif action == "s_settings" then wm.openApp("settings")
+    elseif action == "s_quests" then wm.openApp("quests")
+    elseif action == "s_file" then
+      local ext = it.path:match("%.(%w+)$")
+      ext = ext and ext:lower()
+      if it.isDir then wm.openApp("files", it.path)
+      elseif ext and TEXT[ext] then wm.openApp("editor", it.path)
+      elseif ext == "png" or ext == "bimg" or ext == "nfp" then wm.openApp("images")
+      else wm.openApp("files", fs.getDir(it.path) == "" and "/" or ("/" .. fs.getDir(it.path))) end
     elseif action == "q_settings" then wm.openApp("settings")
     elseif action == "q_shot" then menu = nil; wm.redraw(); pendingShot = true
     elseif action == "t_open" then wm.openApp(it.appId)
@@ -7865,9 +8054,9 @@ return function(env)
             if menuFilter == "" then closeMenu() else menuFilter = menuFilter:sub(1, -2); openMenu() end
           elseif e == "key" and (ev[2] == keys.enter or ev[2] == keys.numPadEnter) then
             local first
-            for _, it in ipairs(menu.items) do if it.app then first = it.app; break end end
+            for _, it in ipairs(menu.items) do if it.app or (it.action and not it.inert and not it.search) then first = it; break end end
             closeMenu()
-            if first then wm.openApp(first.id) end
+            if first and first.app then wm.openApp(first.app.id) elseif first then doAction(first.action, first) end
           elseif e == "key" and (ev[2] == keys.tab or ev[2] == keys.delete or ev[2] == keys.up or ev[2] == keys.down
               or ev[2] == keys.left or ev[2] == keys.right or ev[2] == keys.home) then
             closeMenu()
@@ -7928,6 +8117,107 @@ return function(env)
   end
 
   return wm
+end
+]] },
+  { path = "hollow/services/calendar.lua", data = [[
+-- HollowOS service: Calendar reminders. Events happen on a Minecraft day at a Minecraft time; this
+-- pops up (and chimes) when one starts, and a little before if asked. Repeating events come back.
+local cfg = hollow.config
+cfg.calendar = cfg.calendar or {}
+local cal = cfg.calendar
+cal.events = cal.events or {}
+
+local C = {}
+hollow.calendar = C
+
+-- "hh:mm" (24h) -> Minecraft hours (0-24)
+function C.parseTime(s)
+  local h, m = tostring(s or ""):match("^(%d%d?):(%d%d)$")
+  if not h then h = tostring(s or ""):match("^(%d%d?)$"); m = "0" end
+  h, m = tonumber(h), tonumber(m)
+  if not h or h > 23 or m > 59 then return nil end
+  return h + m / 60
+end
+
+-- the next time an event happens, as an absolute "day + hours/24", or nil if it's over
+local function nextAt(e, nowAbs)
+  local at = e.day + e.time / 24
+  if e["repeat"] == "daily" then
+    while at < nowAbs - 0.0001 do at = at + 1 end
+  elseif e["repeat"] == "weekly" then
+    while at < nowAbs - 0.0001 do at = at + 7 end
+  end
+  return at
+end
+local function now() return os.day() + os.time() / 24 end
+C.nextAt = function(e) return nextAt(e, now()) end
+C.now = now
+
+function C.add(e)
+  e.id = tostring(os.epoch("utc"))
+  cal.events[#cal.events + 1] = e
+  hollow.saveConfig()
+  os.queueEvent("hollow_calendar")
+end
+function C.remove(id)
+  for i = #cal.events, 1, -1 do if cal.events[i].id == id then table.remove(cal.events, i) end end
+  hollow.saveConfig()
+  os.queueEvent("hollow_calendar")
+end
+
+-- upcoming events, soonest first: { e = event, at = absolute day }
+function C.upcoming(limit)
+  local out, t = {}, now()
+  for _, e in ipairs(cal.events) do
+    local at = nextAt(e, t)
+    if at >= t - 0.0001 then out[#out + 1] = { e = e, at = at } end
+  end
+  table.sort(out, function(a, b) return a.at < b.at end)
+  while limit and #out > limit do table.remove(out) end
+  return out
+end
+
+-- tidy: one-off events more than a day past are removed
+local function tidy()
+  local t, changed = now(), false
+  for i = #cal.events, 1, -1 do
+    local e = cal.events[i]
+    if (e["repeat"] or "none") == "none" and e.day + e.time / 24 < t - 1 then table.remove(cal.events, i); changed = true end
+  end
+  if changed then hollow.saveConfig() end
+end
+
+local fired = {} -- "id@at" -> true
+local function check()
+  local t = now()
+  for _, e in ipairs(cal.events) do
+    local at = nextAt(e, t - 0.01)
+    local key = e.id .. "@" .. string.format("%.3f", at)
+    -- Minecraft time moves ~72x real time: an hour of game time is 50 real seconds
+    if t >= at and t - at < 0.02 and not fired[key] then
+      fired[key] = true
+      hollow.notify("Now: " .. e.title, 8)
+      if hollow.sounds then pcall(hollow.sounds.chime) end
+    end
+    if (e.warn or 0) > 0 then
+      local wkey = key .. "w"
+      local wat = at - e.warn / 24
+      if t >= wat and t < at and not fired[wkey] then
+        fired[wkey] = true
+        hollow.notify("In " .. e.warn .. " hour" .. (e.warn == 1 and "" or "s") .. ": " .. e.title, 6)
+      end
+    end
+  end
+end
+
+tidy()
+local timer = os.startTimer(2)
+while true do
+  local ev, a = os.pullEvent()
+  if ev == "timer" and a == timer then
+    pcall(check)
+    timer = os.startTimer(2)
+  end
 end
 ]] },
   { path = "hollow/services/map.lua", data = [[

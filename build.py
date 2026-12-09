@@ -156,6 +156,8 @@ STORE_META = {
     "snake": ("Snake", "The classic: eat, grow, don't hit yourself. Arrow keys, WASD or tap.", "~o", "lime", "black"),
     "bigclock": ("Big Clock", "The time in big digits, Minecraft or real. Great on a monitor.", "12", "cyan", "black"),
     "dice": ("Dice", "Roll a d6, d20, 2d6 or d100, or flip a coin.", "::", "white", "black"),
+    "2048": ("2048", "Slide the tiles and join matching numbers. Reach 2048!", "20", "orange", "black"),
+    "minesweeper": ("Minesweeper", "Clear the field without hitting a mine. Right-click to flag.", "*F", "gray", "white"),
 }
 if os.path.isdir(os.path.join(STORE, "apps")):
     idx = ["-- HollowOS app store index. Made by build.py; don't edit by hand.", "{"]

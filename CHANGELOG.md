@@ -6,6 +6,32 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.11.0
+
+### Summary
+
+Start searches everything, a new Calendar app with reminders, a richer lock screen, and two more games in the App Store.
+
+### Added
+
+- **Search everything**
+  - Typing in Start now finds settings, your files and folders (on the computer and disks) and quests, as well as apps. Files open in the right app: text in the Editor, pictures in Images, anything else in Files.
+- **Calendar**
+  - Plan events on Minecraft days and times, once, daily or weekly. A pop-up and chime tell you when one starts, and optionally an hour or 3 (game time) before. The next two weeks show at the top; tap a day to see just that day.
+- **App Store games**
+  - 2048 and Minesweeper.
+- **Lock screen**
+  - The lock screen shows the time and day above the card, and new messages and ready quests along the bottom.
+
+### Changed
+
+- **Start search**
+  - Enter opens the first result of any kind, and an empty search says "Nothing matches".
+
+### Removed
+
+- Nothing.
+
 ## 1.10.1
 
 ### Summary
