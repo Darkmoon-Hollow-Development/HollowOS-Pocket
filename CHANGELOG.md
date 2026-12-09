@@ -6,6 +6,25 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.8.2
+
+### Summary
+
+The Base overview board (in Base) shows your quests.
+
+### Added
+
+- **Quests tile**
+  - Base overview gets a QUESTS tile once you've used Quests on that computer: quests done out of the whole book, and the chapter you're on. It turns yellow when quests in that chapter are ready to hand in (storage has everything). Tap it to open the Quests board.
+
+### Changed
+
+- Nothing.
+
+### Removed
+
+- Nothing.
+
 ## 1.8.1
 
 ### Summary

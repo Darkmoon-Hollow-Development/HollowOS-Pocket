@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.8.1 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.8.2 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.8.1"
+local VERSION = "1.8.2"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.29.1"
+local VERSION = "1.29.2"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -640,7 +640,7 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.8.1",
+  version = "1.8.2",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
   apps = { "base", "quests", "alerts", "messages", "network", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "settings" },
@@ -4077,6 +4077,15 @@ end
   { path = "hollow/lib/changelog.lua", data = [[
 -- HollowOS Pocket changelog, newest first.
 return {
+  {
+    version = "1.8.2",
+    summary = "The Base overview board (in Base) shows your quests.",
+    added = {
+      { "Quests tile", "Base overview gets a QUESTS tile once you've used Quests on that computer: quests done out of the whole book, and the chapter you're on. It turns yellow when quests in that chapter are ready to hand in (storage has everything). Tap it to open the Quests board." },
+    },
+    changed = {},
+    removed = {},
+  },
   {
     version = "1.8.1",
     summary = "Quests can import the progress you already have in game.",

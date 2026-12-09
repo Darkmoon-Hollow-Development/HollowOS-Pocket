@@ -1,9 +1,9 @@
 -- HollowOS update manifest. Made by build.py; don't edit by hand.
 {
-  version = "1.8.1",
+  version = "1.8.2",
   files = {
-    { path = "hollow/boot.lua", size = 24992, sha256 = "20b7da71cd421edf33600381af4bfd8ddc40f110c33ee73b6f19490d00c601d0" },
-    { path = "hollow/profile.lua", size = 762, sha256 = "4cde90638b7d570494d8445667bbced34a11cb1bd02f1355ae15888af4e6e68a" },
+    { path = "hollow/boot.lua", size = 24992, sha256 = "00dec1bd77a653ce77af7bad7c8b7e9bb56e7ecc5d81dbba676055fa86a26807" },
+    { path = "hollow/profile.lua", size = 762, sha256 = "23107c0b059ed6c1f18ca6dc3470c0d033ebcee1bf6d507e3a89990ef62254bc" },
     { path = "hollow/apps/alerts.lua", size = 5296, sha256 = "570bbec87d8bb1d193eebf332861e6b5271e3ace2c8bd0313e5158001aefa7c4" },
     { path = "hollow/apps/base.lua", size = 7374, sha256 = "120d4a2b6bb3c84a20e6fa911968f1fbd2d8428f6bbfc057cda12078a5b94568" },
     { path = "hollow/apps/calculator.lua", size = 5482, sha256 = "d6e7a0358552e3b80a54984dd167ad6b3ee765177f23ef1bb2ade4b78ecdbdac" },
@@ -24,7 +24,7 @@
     { path = "hollow/apps/todo.lua", size = 3302, sha256 = "3ee69954b2a74b1aadb151d1451a0ef825019681c55fb664d06ea14c14c1f052" },
     { path = "hollow/apps/turtles.lua", size = 8401, sha256 = "c85cd62a92c134aa8a6f4b90cb4ab423f82f6fbbd4811c7ee8c028413e47790b" },
     { path = "hollow/apps/whatsnew.lua", size = 3107, sha256 = "137a4d728a886203adc6ec7aa7f7bd7402c966cdd244afeedc554a078a6af9ba" },
-    { path = "hollow/lib/changelog.lua", size = 11228, sha256 = "e5c1cf7147f6757bed31b2abab1e74218d7a352384fce8d8627de2edce4cbd9e" },
+    { path = "hollow/lib/changelog.lua", size = 11676, sha256 = "e9254a3bfb5c8c605aecf6c4b7ba0cb00d9caa2950043a405ad7029bd2b5146d" },
     { path = "hollow/lib/html.lua", size = 14333, sha256 = "8cb6c60897f35052aff90f7606dd0d10a111892ed3239191eb7c1fe2a336c24b" },
     { path = "hollow/lib/maprender.lua", size = 4487, sha256 = "c726df5359d682e85cb689c9aa42add5501d0190052dba847c160e8fb4ebb11c" },
     { path = "hollow/lib/picture.lua", size = 9811, sha256 = "e1257e4805f0b7a713d7d85dcaa6f2411619976c78f11acf6d07ee1541dedd78" },
