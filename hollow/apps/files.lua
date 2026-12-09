@@ -135,9 +135,11 @@ local function act(id)
     end
   elseif id == "delete" then
     local what = en.dir and "folder and everything in it" or "file"
-    if ui.confirm("Delete", "Delete " .. en.name .. "? This " .. what .. " can't be recovered.", "Delete", true) then
-      fs.delete(path(en.name)); refresh()
-      hollow.notify("Deleted " .. en.name)
+    if ui.confirm("Delete", "Move " .. en.name .. " to the Recycle Bin? (This " .. what .. " can be put back from there.)", "Delete", true) then
+      local ok, err = dofile("/hollow/lib/trash.lua").put(path(en.name))
+      if not ok then ui.alert("Delete", err) end
+      refresh()
+      if ok then hollow.notify("Moved " .. en.name .. " to the Recycle Bin") end
     end
   end
 end

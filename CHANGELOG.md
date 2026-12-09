@@ -6,6 +6,32 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.10.0
+
+### Summary
+
+A Widgets panel, a Recycle Bin, and screenshots.
+
+### Added
+
+- **Widgets**
+  - A Widgets button next to Start opens a panel of live cards: power, storage, quests, the Stargate, security, the colony, radar, the next timer, the network, new messages, alerts and disk space. Click one to open its app. Only what's connected shows.
+- **Recycle Bin**
+  - Files deleted in Files or Images go to the Recycle Bin first (on the same drive, so it takes no extra room) and can be put back where they were. Empty it, or delete things for good, from the Recycle Bin app.
+- **Room for updates**
+  - When the computer runs short of room (an update, a picture, an App Store app), the Recycle Bin is emptied oldest-first before anything else. Settings > Disk space > Clean up empties it too.
+- **Screenshots**
+  - Press F2, or Screenshot in the quick panel, to save the whole screen as a .bimg picture in Images (on a disk if the computer's short of room).
+
+### Changed
+
+- **Deleting files**
+  - Files and Images ask to move things to the Recycle Bin instead of deleting them for good.
+
+### Removed
+
+- Nothing.
+
 ## 1.9.1
 
 ### Summary

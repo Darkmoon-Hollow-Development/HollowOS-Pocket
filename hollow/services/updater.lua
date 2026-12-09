@@ -153,6 +153,8 @@ function up.install()
     old = old + cur
     need = need + (f.size or 0) - cur
   end
+  -- the Recycle Bin gives way first (oldest first)
+  if need > fs.getFreeSpace("/") - 2048 then pcall(function() dofile("/hollow/lib/trash.lua").makeRoom(need + 4096) end) end
   local free = fs.getFreeSpace("/")
   if need > free - 2048 then
     say("error", "Not enough disk space for the update (" .. math.ceil(need / 1024) .. "K more needed, "

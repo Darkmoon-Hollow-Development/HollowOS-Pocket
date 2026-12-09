@@ -1,6 +1,20 @@
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.10.0",
+    summary = "A Widgets panel, a Recycle Bin, and screenshots.",
+    added = {
+      { "Widgets", "A Widgets button next to Start opens a panel of live cards: power, storage, quests, the Stargate, security, the colony, radar, the next timer, the network, new messages, alerts and disk space. Click one to open its app. Only what's connected shows." },
+      { "Recycle Bin", "Files deleted in Files or Images go to the Recycle Bin first (on the same drive, so it takes no extra room) and can be put back where they were. Empty it, or delete things for good, from the Recycle Bin app." },
+      { "Room for updates", "When the computer runs short of room (an update, a picture, an App Store app), the Recycle Bin is emptied oldest-first before anything else. Settings > Disk space > Clean up empties it too." },
+      { "Screenshots", "Press F2, or Screenshot in the quick panel, to save the whole screen as a .bimg picture in Images (on a disk if the computer's short of room)." },
+    },
+    changed = {
+      { "Deleting files", "Files and Images ask to move things to the Recycle Bin instead of deleting them for good." },
+    },
+    removed = {},
+  },
+  {
     version = "1.9.1",
     summary = "Behind-the-scenes changes to match HollowOS 1.31.0 (disk drives as storage on computers).",
     added = {},

@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.9.1 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.10.0 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.9.1"
+local VERSION = "1.10.0"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.31.0"
+local VERSION = "1.32.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -403,6 +403,7 @@ end
 -- Apps ---------------------------------------------------------------------------
 
 local apps = {
+  { id = "trash",     name = "Recycle Bin", icon = "\\/", bg = colors.lightGray, fg = colors.black },
   { id = "files",     name = "Files",     icon = "[]", bg = colors.purple,    fg = colors.white },
   { id = "terminal",  name = "Terminal",  icon = ">_", bg = colors.gray,      fg = colors.lime },
   { id = "editor",    name = "Editor",    icon = "Ed", bg = colors.magenta,   fg = colors.white },
@@ -641,10 +642,10 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.9.1",
+  version = "1.10.0",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
-  apps = { "base", "quests", "alerts", "messages", "network", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "settings" },
+  apps = { "base", "quests", "alerts", "messages", "network", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "trash", "settings" },
   services = { "Share", "Network", "Timers", "Sounds", "Map", "Updater" },
   extraServices = { "Startapp" },
   defaults = {
@@ -1397,9 +1398,11 @@ local function act(id)
     end
   elseif id == "delete" then
     local what = en.dir and "folder and everything in it" or "file"
-    if ui.confirm("Delete", "Delete " .. en.name .. "? This " .. what .. " can't be recovered.", "Delete", true) then
-      fs.delete(path(en.name)); refresh()
-      hollow.notify("Deleted " .. en.name)
+    if ui.confirm("Delete", "Move " .. en.name .. " to the Recycle Bin? (This " .. what .. " can be put back from there.)", "Delete", true) then
+      local ok, err = dofile("/hollow/lib/trash.lua").put(path(en.name))
+      if not ok then ui.alert("Delete", err) end
+      refresh()
+      if ok then hollow.notify("Moved " .. en.name .. " to the Recycle Bin") end
     end
   end
 end
@@ -2170,7 +2173,9 @@ local function act(id)
       else fs.move(f.path, to); scan() end
     end
   elseif id == "delete" and f then
-    if ui.confirm("Delete", "Delete " .. f.name .. "?", "Delete", true) then fs.delete(f.path); sel = nil; scan() end
+    if ui.confirm("Delete", "Move " .. f.name .. " to the Recycle Bin?", "Delete", true) then
+      dofile("/hollow/lib/trash.lua").put(f.path); sel = nil; scan()
+    end
   end
 end
 
@@ -3413,7 +3418,8 @@ local function diskSpace()
   local used = 0
   for _, f in ipairs(bigFiles()) do if not f.path:match("^/disk") then used = used + f.size end end
   local drives = D.list()
-  local opts = { "Clean up: old update backup and leftovers", "Biggest files" }
+  local tb, tc = dofile("/hollow/lib/trash.lua").size()
+  local opts = { "Clean up: old update backup, leftovers" .. (tc > 0 and (" and the Recycle Bin (" .. math.floor(tb / 1024) .. "K)") or ""), "Biggest files" }
   if #drives > 0 then
     opts[#opts + 1] = "Move pictures to disks"
     for _, d in ipairs(drives) do
@@ -3435,6 +3441,7 @@ local function diskSpace()
   elseif i == 1 then
     local before = fs.getFreeSpace("/")
     for _, p in ipairs({ "/hollow/.backup", "/hollow/.update", cfg.updateBackup }) do if p and fs.exists(p) then fs.delete(p) end end
+    dofile("/hollow/lib/trash.lua").empty()
     ui.alert("Clean up", "Freed " .. math.floor((fs.getFreeSpace("/") - before) / 1024) .. "K on the computer.")
   elseif i == 2 then
     while true do
@@ -3960,6 +3967,86 @@ while true do
   end
 end
 ]] },
+  { path = "hollow/apps/trash.lua", data = [[
+-- HollowOS Recycle Bin: put deleted files back, or delete them for good.
+local ui, theme = hollow.ui, hollow.theme
+local trash = dofile("/hollow/lib/trash.lua")
+local list, sel, scroll = {}, nil, 0
+local rows, btns = {}, {}
+
+local function sizeText(n)
+  if n >= 1024 then return math.floor(n / 1024 + 0.5) .. "K" end
+  return n .. " B"
+end
+
+local function draw()
+  local w, h = term.getSize()
+  list = trash.list()
+  local total = 0
+  for _, e in ipairs(list) do total = total + (e.size or 0) end
+  ui.clear(theme.bg)
+  ui.header("Recycle Bin", #list == 0 and "empty" or (#list .. " item" .. (#list == 1 and "" or "s") .. ", " .. sizeText(total)))
+  rows = {}
+  if #list == 0 then
+    for i, l in ipairs(ui.wrap("Nothing here. Files you delete in Files or Images come here first, so you can put them back. When the computer runs short of room, the oldest ones are emptied.", w - 3)) do
+      ui.text(2, 2 + i, l, theme.dim, theme.bg)
+    end
+  end
+  local per = h - 3
+  scroll = math.max(0, math.min(scroll, math.max(0, #list - per)))
+  for i = 1, per do
+    local e = list[i + scroll]
+    if not e then break end
+    local y = 2 + i
+    local on = sel == i + scroll
+    local bg = on and theme.accent or theme.bg
+    ui.fill(1, y, w, 1, bg)
+    local right = sizeText(e.size or 0) .. "  " .. (e.time or "")
+    ui.text(2, y, e.dir and "\16" or " ", theme.moon, bg)
+    ui.text(4, y, ui.trunc(e.from, w - #right - 6), on and theme.onAccent or theme.text, bg)
+    ui.text(w - #right, y, right, on and theme.onAccent or theme.dim, bg)
+    rows[#rows + 1] = { idx = i + scroll, x = 1, y = y, w = w, h = 1 }
+  end
+  ui.fill(1, h, w, 1, theme.panel)
+  local items = {}
+  if sel and list[sel] then
+    items[#items + 1] = { id = "restore", label = "Put back" }
+    items[#items + 1] = { id = "remove", label = "Delete for good", bg = theme.bar, fg = theme.err }
+  end
+  if #list > 0 then items[#items + 1] = { id = "empty", label = "Empty the bin", bg = theme.bar, fg = theme.err } end
+  btns = ui.buttonRow(2, h, items, w)
+end
+
+local function act(id)
+  local e = sel and list[sel]
+  if id == "restore" and e then
+    local ok, where = trash.restore(e)
+    if ok then hollow.notify("Put back: " .. where, 3) else ui.alert("Recycle Bin", where) end
+    sel = nil
+  elseif id == "remove" and e then
+    if ui.confirm("Delete for good", "Delete " .. e.name .. "? It can't be brought back.", "Delete", true) then trash.remove(e); sel = nil end
+  elseif id == "empty" then
+    if ui.confirm("Empty the bin", "Delete everything in the Recycle Bin for good?", "Empty", true) then trash.empty(); sel = nil end
+  end
+end
+
+draw()
+while true do
+  local e, a, x, y = os.pullEvent()
+  if e == "hollow_trash" or e == "term_resize" then draw()
+  elseif e == "mouse_click" then
+    local id = ui.hitAny(btns, x, y)
+    if id then act(id)
+    else
+      local hit = nil
+      for _, r in ipairs(rows) do if ui.hit(r, x, y) then hit = r.idx end end
+      sel = (hit and hit ~= sel) and hit or nil
+    end
+    draw()
+  elseif e == "mouse_scroll" then scroll = math.max(0, scroll + a); draw()
+  end
+end
+]] },
   { path = "hollow/apps/turtles.lua", data = [[
 -- HollowOS Turtles: every turtle running HollowOS with the same share code (Alerts > Share).
 -- See fuel, items and position; drive them; start a mining program.
@@ -4249,6 +4336,20 @@ end
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.10.0",
+    summary = "A Widgets panel, a Recycle Bin, and screenshots.",
+    added = {
+      { "Widgets", "A Widgets button next to Start opens a panel of live cards: power, storage, quests, the Stargate, security, the colony, radar, the next timer, the network, new messages, alerts and disk space. Click one to open its app. Only what's connected shows." },
+      { "Recycle Bin", "Files deleted in Files or Images go to the Recycle Bin first (on the same drive, so it takes no extra room) and can be put back where they were. Empty it, or delete things for good, from the Recycle Bin app." },
+      { "Room for updates", "When the computer runs short of room (an update, a picture, an App Store app), the Recycle Bin is emptied oldest-first before anything else. Settings > Disk space > Clean up empties it too." },
+      { "Screenshots", "Press F2, or Screenshot in the quick panel, to save the whole screen as a .bimg picture in Images (on a disk if the computer's short of room)." },
+    },
+    changed = {
+      { "Deleting files", "Files and Images ask to move things to the Recycle Bin instead of deleting them for good." },
+    },
+    removed = {},
+  },
+  {
     version = "1.9.1",
     summary = "Behind-the-scenes changes to match HollowOS 1.31.0 (disk drives as storage on computers).",
     added = {},
@@ -4482,6 +4583,10 @@ local function folderOn(d, kind) return d.mount .. "/hollow/" .. kind end
 function D.place(kind, size, keepReserve)
   size = size or 0
   local reserve = keepReserve == false and 4096 or D.RESERVE
+  -- the Recycle Bin on the computer gives way before anything goes elsewhere
+  if fs.getFreeSpace("/") - size <= reserve and fs.exists("/hollow/trash") then
+    pcall(function() dofile("/hollow/lib/trash.lua").makeRoom(size + reserve + 1) end)
+  end
   if fs.getFreeSpace("/") - size > reserve then
     if not fs.exists(ROOT[kind]) then fs.makeDir(ROOT[kind]) end
     return ROOT[kind], false
@@ -6215,6 +6320,130 @@ end
 theme.setAccent("moonfire")
 return theme
 ]] },
+  { path = "hollow/lib/trash.lua", data = [[
+-- HollowOS Recycle Bin: deleted files and folders go to a "hollow/trash" folder on the same drive
+-- (so it doesn't take extra room), and can be put back. Emptied oldest-first when the computer is
+-- short of room.
+local T = {}
+
+local function mountOf(path)
+  path = "/" .. fs.combine(path, "")
+  local m = path:match("^/(disk%d*)/") or path:match("^/(disk%d*)$")
+  return m and ("/" .. m) or ""
+end
+local function binOf(path) return mountOf(path) .. "/hollow/trash" end
+local function indexFile(bin) return bin .. "/index" end
+
+local function load(bin)
+  local f = fs.open(indexFile(bin), "r")
+  if not f then return {} end
+  local t = textutils.unserialize(f.readAll() or "") or {}
+  f.close()
+  return t
+end
+local function save(bin, list)
+  if not fs.exists(bin) then fs.makeDir(bin) end
+  local f = fs.open(indexFile(bin), "w")
+  f.write(textutils.serialize(list))
+  f.close()
+end
+
+local function sizeOf(p)
+  if not fs.isDir(p) then return fs.getSize(p) end
+  local n = 0
+  for _, c in ipairs(fs.list(p)) do n = n + sizeOf(fs.combine(p, c)) end
+  return n
+end
+
+-- every bin: the computer's, then each disk's
+local function bins()
+  local out = { "/hollow/trash" }
+  for _, n in ipairs(fs.list("/")) do
+    if n:match("^disk%d*$") and fs.isDir("/" .. n .. "/hollow/trash") then out[#out + 1] = "/" .. n .. "/hollow/trash" end
+  end
+  return out
+end
+
+-- Move a file or folder to the bin. Returns true, or false and why.
+function T.put(path)
+  path = "/" .. fs.combine(path, "")
+  if not fs.exists(path) then return false, "It's not there" end
+  if fs.isReadOnly(path) then return false, "That's read-only" end
+  if path:match("/hollow/trash") then fs.delete(path); return true end
+  local bin = binOf(path)
+  if not fs.exists(bin) then fs.makeDir(bin) end
+  local list = load(bin)
+  local id = tostring(os.epoch("utc")) .. "_" .. fs.getName(path)
+  local ok, err = pcall(fs.move, path, bin .. "/" .. id)
+  if not ok then return false, tostring(err) end
+  table.insert(list, 1, { id = id, from = path, name = fs.getName(path), size = sizeOf(bin .. "/" .. id),
+    dir = fs.isDir(bin .. "/" .. id), time = textutils.formatTime(os.time(), false), day = os.day() })
+  save(bin, list)
+  os.queueEvent("hollow_trash")
+  return true
+end
+
+-- everything in every bin, newest first: { id, from, name, size, dir, time, day, bin }
+function T.list()
+  local out = {}
+  for _, bin in ipairs(bins()) do
+    for _, e in ipairs(load(bin)) do
+      if fs.exists(bin .. "/" .. e.id) then e.bin = bin; out[#out + 1] = e end
+    end
+  end
+  table.sort(out, function(a, b) return a.id > b.id end)
+  return out
+end
+
+local function drop(e)
+  local list = load(e.bin)
+  for i = #list, 1, -1 do if list[i].id == e.id then table.remove(list, i) end end
+  save(e.bin, list)
+end
+
+-- Put it back where it was (or beside it, if that name is taken now)
+function T.restore(e)
+  local to = e.from
+  local k = 2
+  while fs.exists(to) do to = e.from:gsub("(%.?[^./]*)$", "-" .. k .. "%1", 1); k = k + 1 end
+  local dir = fs.getDir(to)
+  if dir ~= "" and not fs.exists(dir) then fs.makeDir(dir) end
+  local ok, err = pcall(fs.move, e.bin .. "/" .. e.id, to)
+  if not ok then return false, tostring(err) end
+  drop(e)
+  os.queueEvent("hollow_trash")
+  return true, to
+end
+
+function T.remove(e)
+  if fs.exists(e.bin .. "/" .. e.id) then fs.delete(e.bin .. "/" .. e.id) end
+  drop(e)
+  os.queueEvent("hollow_trash")
+end
+
+function T.empty()
+  for _, bin in ipairs(bins()) do if fs.exists(bin) then fs.delete(bin) end end
+  os.queueEvent("hollow_trash")
+end
+
+function T.size()
+  local n, c = 0, 0
+  for _, e in ipairs(T.list()) do n = n + (e.size or 0); c = c + 1 end
+  return n, c
+end
+
+-- Make room on the computer: delete the oldest things in its bin until `want` bytes are free
+function T.makeRoom(want)
+  local list = load("/hollow/trash")
+  while #list > 0 and fs.getFreeSpace("/") < want do
+    local e = table.remove(list)
+    if fs.exists("/hollow/trash/" .. e.id) then fs.delete("/hollow/trash/" .. e.id) end
+  end
+  if fs.exists("/hollow/trash") then save("/hollow/trash", list) end
+end
+
+return T
+]] },
   { path = "hollow/lib/ui.lua", data = [[
 -- HollowOS UI toolkit. Every function draws on the *current* terminal, so apps
 -- running inside their own window get correctly clipped output.
@@ -6603,6 +6832,7 @@ return function(env)
   local tabRects, menuBtn, desktopTiles = {}, nil, {}
   local statusChips = {}
   local updateBtn, noticeBtn, clockBtn = nil, nil, nil
+  local widgetBtn = nil
   hollow.notices = hollow.notices or { list = {}, unread = 0 }
   local toast, toastTimer
   local clockTimer
@@ -6634,9 +6864,17 @@ return function(env)
     if win then label = (W >= 30) and " \4 Start " or " \4 "
     else label = (W >= 30 and #procs < 3) and " \7 Hollow " or " \7 " end
     menuBtn = { x = 1, y = by, w = #label, h = 1 }
-    local startOpen = menu and not menu.quick and not menu.tile
+    local startOpen = menu and not menu.quick and not menu.tile and not menu.widgets
     if startOpen then ui.text(1, by, label, theme.text, theme.panel)
     else ui.text(1, by, label, theme.onAccent, theme.accent) end
+    -- Windows layout: the Widgets button, just right of Start
+    widgetBtn = nil
+    if win and W >= 30 then
+      local wl = W >= 46 and " \15 Widgets " or " \15 "
+      local open = menu and menu.widgets
+      ui.text(menuBtn.w + 1, by, wl, open and theme.text or theme.moon, open and theme.panel or theme.bar)
+      widgetBtn = { x = menuBtn.w + 1, y = by, w = #wl, h = 1 }
+    end
 
     local right
     updateBtn, noticeBtn, clockBtn = nil, nil, nil
@@ -6655,7 +6893,7 @@ return function(env)
     local badge = (unread > 0 and not barToast) and (" \4" .. (unread > 99 and "99+" or tostring(unread)) .. " ") or ""
     local bx = rx - #badge
 
-    local x = menuBtn.w + 2
+    local x = menuBtn.w + 2 + (widgetBtn and widgetBtn.w or 0)
     tabRects = {}
     local n = #procs
     if n > 0 then
@@ -6962,6 +7200,29 @@ return function(env)
   end
 
   local altHeld = false
+  local pendingShot = false
+  -- F2 (or Screenshot in the quick panel): save the whole screen as a .bimg picture for Images
+  local function screenshot()
+    local frame = {}
+    for y = 1, H do
+      local t, f, b = native.getLine(y)
+      frame[y] = { t, f, b }
+    end
+    local pal = {}
+    for i = 0, 15 do
+      local r, g, b = native.getPaletteColour(2 ^ i)
+      pal[i] = { r, g, b }
+    end
+    frame.palette = pal
+    local data = textutils.serialize({ frame, version = "1.0.0", title = "HollowOS screenshot", creator = "HollowOS" }, { compact = true })
+    local dir = dofile("/hollow/lib/disks.lua").place("images", #data, false) or "/images"
+    if not fs.exists(dir) then fs.makeDir(dir) end
+    local base = "screenshot-day" .. os.day()
+    local p, k = fs.combine(dir, base .. ".bimg"), 2
+    while fs.exists(p) do p = fs.combine(dir, base .. "-" .. k .. ".bimg"); k = k + 1 end
+    local ok = pcall(function() local f = fs.open(p, "wb"); f.write(data); f.close() end)
+    wm.notify(ok and ("Screenshot saved: " .. fs.getName(p) .. " (in Images)") or "No room for a screenshot", 4)
+  end
   -- is the app showing ui.header's _ and x buttons right now?
   local function titleButtons(p)
     local ok, text, _, bg = pcall(p.win.getLine, 1)
@@ -7225,6 +7486,7 @@ return function(env)
     local unread = hollow.notices.unread
     add({ label = "Alerts" .. (unread > 0 and (" (" .. unread .. " new)") or ""), action = "q_alerts" })
     add({ label = "Settings", action = "q_settings" })
+    add({ label = "Screenshot (F2)", action = "q_shot" })
     add({ sep = true })
     add({ label = "Lock", action = "lock" })
     add({ label = "Restart", action = "reboot", color = theme.warn })
@@ -7235,6 +7497,72 @@ return function(env)
       for _, it in ipairs(items) do it.y = it.y + (my - 2) end
     end
     menu = { items = items, x = x, y = my, w = pw, h = #items, quick = true }
+    wm.redraw()
+  end
+
+  -- Widgets: a panel of live cards (Windows layout), each opens its app
+  local function openWidgets()
+    local pw = math.min(W, 32)
+    local items = {}
+    local function add(it) it.x, it.y, it.w = 1, 2 + #items, pw; items[#items + 1] = it end
+    local function card(label, value, app, color)
+      local room = pw - 4 - #label
+      add({ label = label .. string.rep(" ", math.max(1, room - #value)) .. value, action = "w_open", app_ = app, color = color })
+    end
+    add({ label = "Day " .. os.day() .. ", " .. textutils.formatTime(os.time(), false), inert = true, color = theme.moon })
+    add({ sep = true })
+    local pwr = hollow.power
+    if pwr and pwr.capacity and pwr.capacity > 0 then
+      local f = pwr.stored / pwr.capacity
+      card("Power", math.floor(f * 100 + 0.5) .. "%", "power", f < 0.15 and theme.err or nil)
+    end
+    local rs = hollow.storage
+    if rs and rs.updated and not rs.err then
+      local low = 0
+      for _ in pairs(rs.low or {}) do low = low + 1 end
+      card("Storage", low > 0 and (low .. " low") or "ok", "storage", low > 0 and theme.warn or nil)
+    end
+    local qb = hollow.questbook
+    if qb and qb.index then
+      local d, a = qb.total()
+      card("Quests", d .. "/" .. a .. ((hollow.questsReady or 0) > 0 and (", " .. hollow.questsReady .. " ready") or ""), "quests", (hollow.questsReady or 0) > 0 and colors.yellow or nil)
+    end
+    local g = hollow.sgc
+    if g and g.state then
+      local st = g.state
+      card("Stargate", st.incoming and "INCOMING" or (st.open and "open" or (st.dialing and "dialing" or "idle")), "stargate", st.incoming and theme.err or nil)
+    end
+    if hollow.security then card("Security", hollow.security.locked and "LOCKDOWN" or "secure", "security", hollow.security.locked and theme.err or nil) end
+    local col = hollow.colony
+    if col and col.name and not col.err then card("Colony", (col.amount or 0) .. "/" .. (col.max or 0) .. " citizens", "colony") end
+    local rd = hollow.radar
+    if rd and rd.radars and #rd.radars > 0 then card("Radar", #rd.list .. " contacts", "radar") end
+    local tm = hollow.timers
+    if tm and tm.list then
+      local soon
+      for _, t in ipairs(tm.list()) do
+        if t.endsAt and tm.remaining(t) > 0 and (not soon or tm.remaining(t) < tm.remaining(soon)) then soon = t end
+      end
+      if soon then
+        local r = math.floor(tm.remaining(soon))
+        card("Timer", (soon.name or "timer") .. " " .. math.floor(r / 60) .. ":" .. string.format("%02d", r % 60), "timers")
+      end
+    end
+    local net = hollow.net
+    if net and net.ready and net.ready() then
+      local on = 0
+      for _, p in ipairs(net.list()) do if p.online then on = on + 1 end end
+      card("Network", on .. " online", "network")
+      if net.unread > 0 then card("Messages", net.unread .. " new", "messages", colors.yellow) end
+    end
+    if hollow.notices.unread > 0 then card("Alerts", hollow.notices.unread .. " new", "alerts", colors.yellow) end
+    card("Disk", math.floor(fs.getFreeSpace("/") / 1024) .. "K free", "settings", fs.getFreeSpace("/") < 120000 and theme.warn or nil)
+    local my = 2
+    if isWin() then
+      my = H - #items
+      for _, it in ipairs(items) do it.y = it.y + (my - 2) end
+    end
+    menu = { items = items, x = 1, y = my, w = pw, h = #items, widgets = true }
     wm.redraw()
   end
 
@@ -7311,7 +7639,9 @@ return function(env)
     elseif action == "q_alerts" then
       for _, p in ipairs(procs) do if p.title == "Alerts" then focus(p); return end end
       wm.openApp("alerts")
+    elseif action == "w_open" then wm.openApp(it.app_)
     elseif action == "q_settings" then wm.openApp("settings")
+    elseif action == "q_shot" then menu = nil; wm.redraw(); pendingShot = true
     elseif action == "t_open" then wm.openApp(it.appId)
     elseif action == "t_left" or action == "t_right" or action == "t_front" then
       moveTile(it.appId, action:sub(3)); wm.redraw()
@@ -7383,7 +7713,11 @@ return function(env)
       return
     end
     if ui.hit(menuBtn, x, BY()) then
-      if menu and not menu.quick and not menu.tile then closeMenu() else menu = nil; openMenu() end
+      if menu and not menu.quick and not menu.tile and not menu.widgets then closeMenu() else menu = nil; openMenu() end
+      return
+    end
+    if widgetBtn and ui.hit(widgetBtn, x, BY()) then
+      if menu and menu.widgets then closeMenu() else menu = nil; openWidgets() end
       return
     end
     if clockBtn and ui.hit(clockBtn, x, BY()) then
@@ -7502,6 +7836,9 @@ return function(env)
         altHeld = (e == "key")
         if focused then resume(focused, ev) end
 
+      elseif e == "key" and ev[2] == keys.f2 and not locker then
+        pendingShot = true
+
       elseif e == "key" and ev[2] == keys.tab and altHeld and #procs > 0 then
         -- Alt+Tab: the next open app (and round to the first)
         local nxt = 1
@@ -7510,7 +7847,7 @@ return function(env)
         focus(procs[nxt])
 
       elseif e == "char" or e == "key" or e == "key_up" or e == "paste" or e == "terminate" then
-        if menu and (menu.quick or menu.tile) then
+        if menu and (menu.quick or menu.tile or menu.widgets) then
           if e == "key" or e == "char" then closeMenu() end
         elseif menu then
           -- type to search the apps; Enter opens the first match
@@ -7577,6 +7914,7 @@ return function(env)
       if toast and isWin() and not menu then drawToast() end
       restoreCursor()
       native.flush()
+      if pendingShot and not menu then pendingShot = false; screenshot() end
     end
   end
 
@@ -8312,6 +8650,8 @@ function up.install()
     old = old + cur
     need = need + (f.size or 0) - cur
   end
+  -- the Recycle Bin gives way first (oldest first)
+  if need > fs.getFreeSpace("/") - 2048 then pcall(function() dofile("/hollow/lib/trash.lua").makeRoom(need + 4096) end) end
   local free = fs.getFreeSpace("/")
   if need > free - 2048 then
     say("error", "Not enough disk space for the update (" .. math.ceil(need / 1024) .. "K more needed, "

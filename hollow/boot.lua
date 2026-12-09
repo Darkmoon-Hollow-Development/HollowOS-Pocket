@@ -2,7 +2,7 @@
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.31.0"
+local VERSION = "1.32.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -395,6 +395,7 @@ end
 -- Apps ---------------------------------------------------------------------------
 
 local apps = {
+  { id = "trash",     name = "Recycle Bin", icon = "\\/", bg = colors.lightGray, fg = colors.black },
   { id = "files",     name = "Files",     icon = "[]", bg = colors.purple,    fg = colors.white },
   { id = "terminal",  name = "Terminal",  icon = ">_", bg = colors.gray,      fg = colors.lime },
   { id = "editor",    name = "Editor",    icon = "Ed", bg = colors.magenta,   fg = colors.white },

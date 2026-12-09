@@ -295,7 +295,9 @@ local function act(id)
       else fs.move(f.path, to); scan() end
     end
   elseif id == "delete" and f then
-    if ui.confirm("Delete", "Delete " .. f.name .. "?", "Delete", true) then fs.delete(f.path); sel = nil; scan() end
+    if ui.confirm("Delete", "Move " .. f.name .. " to the Recycle Bin?", "Delete", true) then
+      dofile("/hollow/lib/trash.lua").put(f.path); sel = nil; scan()
+    end
   end
 end
 

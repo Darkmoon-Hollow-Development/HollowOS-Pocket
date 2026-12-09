@@ -29,6 +29,10 @@ local function folderOn(d, kind) return d.mount .. "/hollow/" .. kind end
 function D.place(kind, size, keepReserve)
   size = size or 0
   local reserve = keepReserve == false and 4096 or D.RESERVE
+  -- the Recycle Bin on the computer gives way before anything goes elsewhere
+  if fs.getFreeSpace("/") - size <= reserve and fs.exists("/hollow/trash") then
+    pcall(function() dofile("/hollow/lib/trash.lua").makeRoom(size + reserve + 1) end)
+  end
   if fs.getFreeSpace("/") - size > reserve then
     if not fs.exists(ROOT[kind]) then fs.makeDir(ROOT[kind]) end
     return ROOT[kind], false

@@ -50,6 +50,7 @@ return function(env)
   local tabRects, menuBtn, desktopTiles = {}, nil, {}
   local statusChips = {}
   local updateBtn, noticeBtn, clockBtn = nil, nil, nil
+  local widgetBtn = nil
   hollow.notices = hollow.notices or { list = {}, unread = 0 }
   local toast, toastTimer
   local clockTimer
@@ -81,9 +82,17 @@ return function(env)
     if win then label = (W >= 30) and " \4 Start " or " \4 "
     else label = (W >= 30 and #procs < 3) and " \7 Hollow " or " \7 " end
     menuBtn = { x = 1, y = by, w = #label, h = 1 }
-    local startOpen = menu and not menu.quick and not menu.tile
+    local startOpen = menu and not menu.quick and not menu.tile and not menu.widgets
     if startOpen then ui.text(1, by, label, theme.text, theme.panel)
     else ui.text(1, by, label, theme.onAccent, theme.accent) end
+    -- Windows layout: the Widgets button, just right of Start
+    widgetBtn = nil
+    if win and W >= 30 then
+      local wl = W >= 46 and " \15 Widgets " or " \15 "
+      local open = menu and menu.widgets
+      ui.text(menuBtn.w + 1, by, wl, open and theme.text or theme.moon, open and theme.panel or theme.bar)
+      widgetBtn = { x = menuBtn.w + 1, y = by, w = #wl, h = 1 }
+    end
 
     local right
     updateBtn, noticeBtn, clockBtn = nil, nil, nil
@@ -102,7 +111,7 @@ return function(env)
     local badge = (unread > 0 and not barToast) and (" \4" .. (unread > 99 and "99+" or tostring(unread)) .. " ") or ""
     local bx = rx - #badge
 
-    local x = menuBtn.w + 2
+    local x = menuBtn.w + 2 + (widgetBtn and widgetBtn.w or 0)
     tabRects = {}
     local n = #procs
     if n > 0 then
@@ -409,6 +418,29 @@ return function(env)
   end
 
   local altHeld = false
+  local pendingShot = false
+  -- F2 (or Screenshot in the quick panel): save the whole screen as a .bimg picture for Images
+  local function screenshot()
+    local frame = {}
+    for y = 1, H do
+      local t, f, b = native.getLine(y)
+      frame[y] = { t, f, b }
+    end
+    local pal = {}
+    for i = 0, 15 do
+      local r, g, b = native.getPaletteColour(2 ^ i)
+      pal[i] = { r, g, b }
+    end
+    frame.palette = pal
+    local data = textutils.serialize({ frame, version = "1.0.0", title = "HollowOS screenshot", creator = "HollowOS" }, { compact = true })
+    local dir = dofile("/hollow/lib/disks.lua").place("images", #data, false) or "/images"
+    if not fs.exists(dir) then fs.makeDir(dir) end
+    local base = "screenshot-day" .. os.day()
+    local p, k = fs.combine(dir, base .. ".bimg"), 2
+    while fs.exists(p) do p = fs.combine(dir, base .. "-" .. k .. ".bimg"); k = k + 1 end
+    local ok = pcall(function() local f = fs.open(p, "wb"); f.write(data); f.close() end)
+    wm.notify(ok and ("Screenshot saved: " .. fs.getName(p) .. " (in Images)") or "No room for a screenshot", 4)
+  end
   -- is the app showing ui.header's _ and x buttons right now?
   local function titleButtons(p)
     local ok, text, _, bg = pcall(p.win.getLine, 1)
@@ -672,6 +704,7 @@ return function(env)
     local unread = hollow.notices.unread
     add({ label = "Alerts" .. (unread > 0 and (" (" .. unread .. " new)") or ""), action = "q_alerts" })
     add({ label = "Settings", action = "q_settings" })
+    add({ label = "Screenshot (F2)", action = "q_shot" })
     add({ sep = true })
     add({ label = "Lock", action = "lock" })
     add({ label = "Restart", action = "reboot", color = theme.warn })
@@ -682,6 +715,72 @@ return function(env)
       for _, it in ipairs(items) do it.y = it.y + (my - 2) end
     end
     menu = { items = items, x = x, y = my, w = pw, h = #items, quick = true }
+    wm.redraw()
+  end
+
+  -- Widgets: a panel of live cards (Windows layout), each opens its app
+  local function openWidgets()
+    local pw = math.min(W, 32)
+    local items = {}
+    local function add(it) it.x, it.y, it.w = 1, 2 + #items, pw; items[#items + 1] = it end
+    local function card(label, value, app, color)
+      local room = pw - 4 - #label
+      add({ label = label .. string.rep(" ", math.max(1, room - #value)) .. value, action = "w_open", app_ = app, color = color })
+    end
+    add({ label = "Day " .. os.day() .. ", " .. textutils.formatTime(os.time(), false), inert = true, color = theme.moon })
+    add({ sep = true })
+    local pwr = hollow.power
+    if pwr and pwr.capacity and pwr.capacity > 0 then
+      local f = pwr.stored / pwr.capacity
+      card("Power", math.floor(f * 100 + 0.5) .. "%", "power", f < 0.15 and theme.err or nil)
+    end
+    local rs = hollow.storage
+    if rs and rs.updated and not rs.err then
+      local low = 0
+      for _ in pairs(rs.low or {}) do low = low + 1 end
+      card("Storage", low > 0 and (low .. " low") or "ok", "storage", low > 0 and theme.warn or nil)
+    end
+    local qb = hollow.questbook
+    if qb and qb.index then
+      local d, a = qb.total()
+      card("Quests", d .. "/" .. a .. ((hollow.questsReady or 0) > 0 and (", " .. hollow.questsReady .. " ready") or ""), "quests", (hollow.questsReady or 0) > 0 and colors.yellow or nil)
+    end
+    local g = hollow.sgc
+    if g and g.state then
+      local st = g.state
+      card("Stargate", st.incoming and "INCOMING" or (st.open and "open" or (st.dialing and "dialing" or "idle")), "stargate", st.incoming and theme.err or nil)
+    end
+    if hollow.security then card("Security", hollow.security.locked and "LOCKDOWN" or "secure", "security", hollow.security.locked and theme.err or nil) end
+    local col = hollow.colony
+    if col and col.name and not col.err then card("Colony", (col.amount or 0) .. "/" .. (col.max or 0) .. " citizens", "colony") end
+    local rd = hollow.radar
+    if rd and rd.radars and #rd.radars > 0 then card("Radar", #rd.list .. " contacts", "radar") end
+    local tm = hollow.timers
+    if tm and tm.list then
+      local soon
+      for _, t in ipairs(tm.list()) do
+        if t.endsAt and tm.remaining(t) > 0 and (not soon or tm.remaining(t) < tm.remaining(soon)) then soon = t end
+      end
+      if soon then
+        local r = math.floor(tm.remaining(soon))
+        card("Timer", (soon.name or "timer") .. " " .. math.floor(r / 60) .. ":" .. string.format("%02d", r % 60), "timers")
+      end
+    end
+    local net = hollow.net
+    if net and net.ready and net.ready() then
+      local on = 0
+      for _, p in ipairs(net.list()) do if p.online then on = on + 1 end end
+      card("Network", on .. " online", "network")
+      if net.unread > 0 then card("Messages", net.unread .. " new", "messages", colors.yellow) end
+    end
+    if hollow.notices.unread > 0 then card("Alerts", hollow.notices.unread .. " new", "alerts", colors.yellow) end
+    card("Disk", math.floor(fs.getFreeSpace("/") / 1024) .. "K free", "settings", fs.getFreeSpace("/") < 120000 and theme.warn or nil)
+    local my = 2
+    if isWin() then
+      my = H - #items
+      for _, it in ipairs(items) do it.y = it.y + (my - 2) end
+    end
+    menu = { items = items, x = 1, y = my, w = pw, h = #items, widgets = true }
     wm.redraw()
   end
 
@@ -758,7 +857,9 @@ return function(env)
     elseif action == "q_alerts" then
       for _, p in ipairs(procs) do if p.title == "Alerts" then focus(p); return end end
       wm.openApp("alerts")
+    elseif action == "w_open" then wm.openApp(it.app_)
     elseif action == "q_settings" then wm.openApp("settings")
+    elseif action == "q_shot" then menu = nil; wm.redraw(); pendingShot = true
     elseif action == "t_open" then wm.openApp(it.appId)
     elseif action == "t_left" or action == "t_right" or action == "t_front" then
       moveTile(it.appId, action:sub(3)); wm.redraw()
@@ -830,7 +931,11 @@ return function(env)
       return
     end
     if ui.hit(menuBtn, x, BY()) then
-      if menu and not menu.quick and not menu.tile then closeMenu() else menu = nil; openMenu() end
+      if menu and not menu.quick and not menu.tile and not menu.widgets then closeMenu() else menu = nil; openMenu() end
+      return
+    end
+    if widgetBtn and ui.hit(widgetBtn, x, BY()) then
+      if menu and menu.widgets then closeMenu() else menu = nil; openWidgets() end
       return
     end
     if clockBtn and ui.hit(clockBtn, x, BY()) then
@@ -949,6 +1054,9 @@ return function(env)
         altHeld = (e == "key")
         if focused then resume(focused, ev) end
 
+      elseif e == "key" and ev[2] == keys.f2 and not locker then
+        pendingShot = true
+
       elseif e == "key" and ev[2] == keys.tab and altHeld and #procs > 0 then
         -- Alt+Tab: the next open app (and round to the first)
         local nxt = 1
@@ -957,7 +1065,7 @@ return function(env)
         focus(procs[nxt])
 
       elseif e == "char" or e == "key" or e == "key_up" or e == "paste" or e == "terminate" then
-        if menu and (menu.quick or menu.tile) then
+        if menu and (menu.quick or menu.tile or menu.widgets) then
           if e == "key" or e == "char" then closeMenu() end
         elseif menu then
           -- type to search the apps; Enter opens the first match
@@ -1024,6 +1132,7 @@ return function(env)
       if toast and isWin() and not menu then drawToast() end
       restoreCursor()
       native.flush()
+      if pendingShot and not menu then pendingShot = false; screenshot() end
     end
   end
 

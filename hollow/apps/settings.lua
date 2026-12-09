@@ -209,7 +209,8 @@ local function diskSpace()
   local used = 0
   for _, f in ipairs(bigFiles()) do if not f.path:match("^/disk") then used = used + f.size end end
   local drives = D.list()
-  local opts = { "Clean up: old update backup and leftovers", "Biggest files" }
+  local tb, tc = dofile("/hollow/lib/trash.lua").size()
+  local opts = { "Clean up: old update backup, leftovers" .. (tc > 0 and (" and the Recycle Bin (" .. math.floor(tb / 1024) .. "K)") or ""), "Biggest files" }
   if #drives > 0 then
     opts[#opts + 1] = "Move pictures to disks"
     for _, d in ipairs(drives) do
@@ -231,6 +232,7 @@ local function diskSpace()
   elseif i == 1 then
     local before = fs.getFreeSpace("/")
     for _, p in ipairs({ "/hollow/.backup", "/hollow/.update", cfg.updateBackup }) do if p and fs.exists(p) then fs.delete(p) end end
+    dofile("/hollow/lib/trash.lua").empty()
     ui.alert("Clean up", "Freed " .. math.floor((fs.getFreeSpace("/") - before) / 1024) .. "K on the computer.")
   elseif i == 2 then
     while true do
