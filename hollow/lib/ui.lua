@@ -122,11 +122,18 @@ function ui.header(title, sub)
   ui.fill(1, 1, w, 1, theme.panel)
   ui.text(1, 1, " ", nil, theme.accent)
   ui.text(3, 1, ui.trunc(title, w - 3), theme.text, theme.panel)
+  -- Windows layout: minimise and close buttons on the right of the title bar
+  local cur = term.current()
+  local ctl = (cur.hollowControls and w >= 24) and 7 or 0
+  if ctl > 0 then
+    ui.text(w - 6, 1, " _ ", theme.text, theme.panel)
+    ui.text(w - 2, 1, " \215 ", colors.white, theme.err)
+  end
   if sub and #sub > 0 then
-    local room = w - (#title + 5)
+    local room = w - (#title + 5) - ctl
     if room > 3 then
       local s = ui.trunc(sub, room)
-      ui.text(w - #s, 1, s, theme.dim, theme.panel)
+      ui.text(w - #s - ctl, 1, s, theme.dim, theme.panel)
     end
   end
 end

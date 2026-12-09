@@ -22,6 +22,9 @@ local function draw()
   local accentLabel = "Moonfire"
   for _, a in ipairs(theme.accents) do if a.id == theme.accentId then accentLabel = a.label end end
   item("accent", "Accent colour", accentLabel, theme.accent)
+  local scLabel = "Darkmoon Hollow"
+  for _, sc in ipairs(theme.schemes) do if sc.id == theme.schemeId then scLabel = sc.label end end
+  item("scheme", "Colours", scLabel)
   item("layout", "Layout", cfg.layout == "classic" and "Classic" or "Windows")
   item("label", "Computer name", os.getComputerLabel() or "(none)")
   item("user", "Username", cfg.user or "-")
@@ -151,7 +154,12 @@ local function backupMenu()
 end
 
 local function act(id)
-  if id == "layout" then
+  if id == "scheme" then
+    local opts = {}
+    for i, sc in ipairs(theme.schemes) do opts[i] = sc.label end
+    local i = ui.choose("Colours", opts)
+    if i then hollow.setScheme(theme.schemes[i].id) end
+  elseif id == "layout" then
     local i = ui.choose("Layout", { "Windows: taskbar and Start menu at the bottom", "Classic: Hollow bar at the top" })
     if i then
       cfg.layout = (i == 2) and "classic" or nil

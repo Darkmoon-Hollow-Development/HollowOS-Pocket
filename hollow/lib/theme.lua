@@ -53,6 +53,38 @@ function theme.setAccent(id)
   return false
 end
 
+-- Colour schemes: change the base colours (and, for Light, which slots are background and text)
+local BASE = {}
+for c, hex in pairs(theme.palette) do BASE[c] = hex end
+theme.schemes = {
+  { id = "hollow",  label = "Darkmoon Hollow" },
+  { id = "windows", label = "Windows blue", palette = {
+      [colors.black] = 0x0B1A2E, [colors.gray] = 0x18324F, [colors.blue] = 0x07111F,
+      [colors.lightGray] = 0x9DB2C9, [colors.lightBlue] = 0x7CC4FF, [colors.white] = 0xF2F6FB, [colors.purple] = 0x2F7FE0 } },
+  { id = "dark",    label = "Dark", palette = {
+      [colors.black] = 0x191919, [colors.gray] = 0x2C2C2C, [colors.blue] = 0x101010,
+      [colors.lightGray] = 0x9E9E9E, [colors.lightBlue] = 0xCFE3FF, [colors.white] = 0xF0F0F0 } },
+  { id = "light",   label = "Light", light = true, palette = {
+      [colors.white] = 0xF3F4F6, [colors.black] = 0x1B1D22, [colors.gray] = 0xDCE1E8, [colors.blue] = 0xC3CDDA,
+      [colors.lightGray] = 0x5B6270, [colors.lightBlue] = 0x1F5FBF } },
+}
+theme.schemeId = "hollow"
+
+function theme.setScheme(id)
+  local sc = theme.schemes[1]
+  for _, s in ipairs(theme.schemes) do if s.id == id then sc = s end end
+  for c, hex in pairs(BASE) do theme.palette[c] = hex end
+  for c, hex in pairs(sc.palette or {}) do theme.palette[c] = hex end
+  theme.schemeId = sc.id
+  theme.light = sc.light or false
+  if sc.light then
+    -- Light: the white slot becomes the background and the black slot the text
+    theme.bg, theme.text = colors.white, colors.black
+  else
+    theme.bg, theme.text = colors.black, colors.white
+  end
+end
+
 function theme.apply(t)
   t = t or theme.screen or term.native()
   for c, hex in pairs(theme.palette) do t.setPaletteColour(c, hex) end

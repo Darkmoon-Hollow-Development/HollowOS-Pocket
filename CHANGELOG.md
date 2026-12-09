@@ -6,6 +6,36 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.5.0
+
+### Summary
+
+More Windows touches: minimise and close buttons on title bars, Alt+Tab, new colour schemes (including Windows blue and Light), wallpapers, and a right-click menu on the desktop.
+
+### Added
+
+- **Title bar buttons**
+  - In the Windows layout, apps show _ (minimise to the desktop) and x (close) at the right of their title bar.
+- **Alt+Tab**
+  - Hold Alt and press Tab to switch to the next open app.
+- **Colour schemes**
+  - Darkmoon Hollow, Windows blue, Dark and Light. Pick one in Settings > Colours or from the desktop's right-click menu; apps and monitors switch straight away.
+- **Wallpapers**
+  - Stars, Moon, Plain or Gradient, or any PNG: pick it in Images and press Wallpaper. Picture wallpapers use the screen's own colours, so apps and icons keep theirs.
+- **Desktop menu**
+  - Right-click an empty spot on the desktop: Refresh, Wallpaper, Picture wallpaper, Colours, Layout, Settings and Unhide apps.
+
+### Changed
+
+- **Taskbar buttons**
+  - Clicking the app you're already in minimises it, like Windows.
+- **Images buttons**
+  - Smooth and Colours show when no picture is picked; click an empty spot to un-pick one. A picked PNG gets a Wallpaper button.
+
+### Removed
+
+- Nothing.
+
 ## 1.4.0
 
 ### Summary

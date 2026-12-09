@@ -99,11 +99,20 @@ function picture.render(w, h, r, g, b, cols, rows, yield, keep, opts)
   local s = math.min(pw / w, ph / h)
   local tw, th = math.max(2, math.floor(w * s)), math.max(3, math.floor(h * s))
   tw, th = tw - tw % 2, th - th % 3
+  -- opts.fill: cover the whole area (cropping the edges), like a wallpaper
+  local fill = opts.fill
+  local fs_, ox, oy
+  if fill then
+    fs_ = math.max(pw / w, ph / h)
+    tw, th = pw, ph
+    ox, oy = (w * fs_ - tw) / 2, (h * fs_ - th) / 2
+  end
   local R, G, B = {}, {}, {}
   for y = 0, th - 1 do
-    local sy = math.min(h - 1, math.floor(y * h / th)) * w
+    local sy = fill and math.min(h - 1, math.floor((y + oy) / fs_)) * w or math.min(h - 1, math.floor(y * h / th)) * w
     for x = 0, tw - 1 do
-      local i = sy + math.min(w - 1, math.floor(x * w / tw)) + 1
+      local sx = fill and math.floor((x + ox) / fs_) or math.floor(x * w / tw)
+      local i = sy + math.min(w - 1, sx) + 1
       local k = y * tw + x + 1
       R[k], G[k], B[k] = r[i], g[i], b[i]
     end
@@ -114,7 +123,7 @@ function picture.render(w, h, r, g, b, cols, rows, yield, keep, opts)
     local slot = math.floor(math.log(c) / math.log(2) + 0.5) + 1
     kept[slot] = rgb; nKeep = nKeep + 1
   end
-  local picked = palette16(R, G, B, tw * th, yield, 16 - nKeep)
+  local picked = (16 - nKeep > 0) and palette16(R, G, B, tw * th, yield, 16 - nKeep) or {}
   local pal, k = {}, 1
   for slot = 1, 16 do
     if kept[slot] then pal[slot] = kept[slot]

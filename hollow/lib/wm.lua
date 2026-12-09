@@ -176,6 +176,25 @@ return function(env)
     end
   end
 
+  -- Wallpaper: "stars" (default), "moon", "plain", "gradient" or "picture" (set from Images)
+  local wallpaperPic = nil
+  local function loadWallpaper()
+    wallpaperPic = nil
+    if hollow.config.wallpaper ~= "picture" then return end
+    local f = fs.open("/hollow/data/wallpaper.dat", "rb")
+    if not f then return end
+    local t = textutils.unserialize(f.readAll())
+    f.close()
+    if type(t) == "table" and type(t.rows) == "table" then wallpaperPic = t end
+  end
+  local function wallpaper()
+    local wp = hollow.config.wallpaper or "stars"
+    if wp == "picture" and not wallpaperPic then return "stars" end
+    return wp
+  end
+  loadWallpaper()
+  local WALLPAPERS = { { "stars", "Stars" }, { "moon", "Moon" }, { "plain", "Plain" }, { "gradient", "Gradient" } }
+
   -- the short status chips along the bottom of the desktop
   function wm.statusChips()
     local out = {}
@@ -225,9 +244,29 @@ return function(env)
     local apps = desktopApps()
     local prev = term.redirect(native)
     local top, bot = TOP(), BOTTOM()
+    local wp = wallpaper()
+    local function bandAt(y)
+      if wp ~= "gradient" then return theme.bg end
+      local rows = bot - top + 1
+      return ({ theme.bar, theme.panel, theme.bg })[math.min(3, math.floor((y - top) / rows * 3) + 1)]
+    end
     ui.fill(1, top, W, bot - top + 1, theme.bg)
-    for _, s in ipairs(stars) do
-      if s.y >= top and s.y <= bot then ui.text(s.x, s.y, s.c, (s.c == "+") and theme.moon or theme.panel, theme.bg) end
+    if wp == "stars" then
+      for _, s in ipairs(stars) do
+        if s.y >= top and s.y <= bot then ui.text(s.x, s.y, s.c, (s.c == "+") and theme.moon or theme.panel, theme.bg) end
+      end
+    elseif wp == "gradient" then
+      -- bands from the bar's colour down to the background
+      for y = top, bot do ui.fill(1, y, W, 1, bandAt(y)) end
+    elseif wp == "picture" and wallpaperPic then
+      local pic = wallpaperPic
+      for i, row in ipairs(pic.rows) do
+        local y = top + (pic.y or 1) + i - 2
+        if y >= top and y <= bot then
+          term.setCursorPos(pic.x or 1, y)
+          term.blit(row[1], row[2], row[3])
+        end
+      end
     end
 
     desktopTiles = {}
@@ -244,7 +283,7 @@ return function(env)
     if not chosen then tileW, stepY = 10, 4 end -- too many for one screen: pages
     local tileH = 4
     -- the moon only shows when every tile still fits beside it
-    local showMoon = chosen and W >= 40 and H >= 14 and fits(W - 15)
+    local showMoon = (wp == "stars" or wp == "moon") and chosen and W >= 40 and H >= 14 and fits(W - 15)
     if showMoon then ui.drawArt(W - 13, top + 1, ui.moonBig, theme.moon) end
     local cols = colsFor(showMoon and (W - 15) or W)
     local x0, y0 = 3, top + 1
@@ -266,10 +305,11 @@ return function(env)
       local y = y0 + r * stepY
       if y + tileH - 2 <= bot - 1 then
         local ix = x + math.floor((tileW - 4) / 2)
-        ui.fill(x, y, tileW + 1, 3, theme.bg) -- no stars inside a tile
+        if wp ~= "picture" and wp ~= "gradient" then ui.fill(x, y, tileW + 1, 3, theme.bg) end -- no stars inside a tile
         ui.fill(ix, y, 4, 2, app.bg)
         ui.text(ix + 1, y, app.icon:sub(1, 2), app.fg, app.bg)
-        ui.center(y + 2, ui.trunc(app.name, tileW), theme.text, theme.bg, x, tileW)
+        local nm = ui.trunc(app.name, tileW)
+        ui.text(x + math.floor((tileW - #nm) / 2), y + 2, nm, theme.text, bandAt(y + 2))
         desktopTiles[#desktopTiles + 1] = { x = x, y = y, w = tileW, h = 3, app = app }
       end
     end
@@ -365,6 +405,14 @@ return function(env)
     end
   end
 
+  local altHeld = false
+  -- is the app showing ui.header's _ and x buttons right now?
+  local function titleButtons(p)
+    local ok, text, _, bg = pcall(p.win.getLine, 1)
+    if not ok or not text then return false end
+    return text:sub(-3) == " \215 " and bg:sub(-2, -2) == colours.toBlit(theme.err)
+  end
+
   local function focus(p)
     focused = p
     wm.redraw()
@@ -407,6 +455,7 @@ return function(env)
     local p = { pid = nextPid, title = title }
     nextPid = nextPid + 1
     p.win = window.create(native, 1, APPY(), W, H - 1, false)
+    p.win.hollowControls = isWin() -- ui.header draws _ and x on the title bar
     p.win.setBackgroundColor(theme.bg)
     p.win.setTextColor(theme.text)
     p.win.clear()
@@ -647,6 +696,33 @@ return function(env)
     wm.redraw()
   end
 
+  -- right-click an empty spot on the desktop
+  local function openDeskMenu(tx, ty)
+    local mw = 30
+    local cfg = hollow.config
+    local wpName = "Stars"
+    for _, w in ipairs(WALLPAPERS) do if w[1] == wallpaper() then wpName = w[2] end end
+    if wallpaper() == "picture" then wpName = "Picture" end
+    local scName = theme.schemeId
+    for _, sc in ipairs(theme.schemes) do if sc.id == theme.schemeId then scName = sc.label end end
+    local list = { { label = "Desktop", inert = true, color = theme.moon },
+      { label = "Refresh", action = "d_refresh" },
+      { label = "Wallpaper: " .. wpName, action = "d_wallpaper" },
+      { label = "Picture wallpaper...", action = "d_picture" },
+      { label = "Colours: " .. scName, action = "d_scheme" },
+      { label = "Layout: " .. (isWin() and "Windows" or "Classic"), action = "d_layout" },
+      { label = "Settings", action = "q_settings" } }
+    local hidden = 0
+    for _ in pairs(deskCfg().hidden) do hidden = hidden + 1 end
+    if hidden > 0 then list[#list + 1] = { label = "Unhide " .. hidden .. " app" .. (hidden == 1 and "" or "s"), action = "unhide" } end
+    local x = math.max(1, math.min(tx, W - mw + 1))
+    local y = math.max(TOP(), math.min(ty, BOTTOM() - #list + 1))
+    local items = {}
+    for i, it in ipairs(list) do it.x, it.y, it.w = x, y + i - 1, mw; items[i] = it end
+    menu = { items = items, x = x, y = y, w = mw, h = #items, tile = true, desk = { tx, ty } }
+    wm.redraw()
+  end
+
   local function moveTile(id, how)
     local d = deskCfg()
     local ids = {}
@@ -686,6 +762,29 @@ return function(env)
     elseif action == "t_hide" then
       deskCfg().hidden[it.appId] = true; hollow.saveConfig(); wm.redraw()
       wm.notify("Hidden from the desktop. It's still in the menu.", 3)
+    elseif action == "d_refresh" then
+      for _, p in ipairs(procs) do resume(p, { "term_resize", n = 1 }) end
+      wm.redraw()
+    elseif action == "d_wallpaper" then
+      local cur, nxt = wallpaper(), 1
+      for i, w in ipairs(WALLPAPERS) do if w[1] == cur then nxt = i % #WALLPAPERS + 1 end end
+      cfg.wallpaper = WALLPAPERS[nxt][1]; hollow.saveConfig(); loadWallpaper()
+      openDeskMenu(it.x, it.y - 2)
+    elseif action == "d_picture" then
+      if wallpaperPic then
+        cfg.wallpaper = "picture"; hollow.saveConfig(); wm.redraw()
+      else
+        wm.openApp("images")
+        wm.notify("Pick a PNG in Images, then press Wallpaper.", 5)
+      end
+    elseif action == "d_scheme" then
+      local list, nxt = theme.schemes, 1
+      for i, sc in ipairs(list) do if sc.id == theme.schemeId then nxt = i % #list + 1 end end
+      hollow.setScheme(list[nxt].id)
+      openDeskMenu(it.x, it.y - 4)
+    elseif action == "d_layout" then
+      cfg.layout = isWin() and "classic" or nil; hollow.saveConfig()
+      os.queueEvent("hollow_layout")
     elseif action == "unhide" then
       deskCfg().hidden = {}; hollow.saveConfig(); wm.redraw()
     elseif action == "desktop" then focus(nil)
@@ -741,6 +840,8 @@ return function(env)
         if x >= r.closeX then
           r.proc.dead = true
           reap()
+        elseif r.proc == focused and isWin() then
+          focus(nil) -- like Windows: clicking the app you're in minimises it
         else
           focus(r.proc)
         end
@@ -757,6 +858,7 @@ return function(env)
       for _, t in ipairs(desktopTiles) do
         if ui.hit(t, x, y) then openTileMenu(t.app, x, y); return end
       end
+      openDeskMenu(x, y)
       return
     end
     if desktopNav then
@@ -828,6 +930,9 @@ return function(env)
           end
         elseif y == BY() then
           if e == "mouse_click" then barClick(x) end
+        elseif focused and isWin() and e == "mouse_click" and y == APPY() and x >= W - 6 and titleButtons(focused) then
+          if x >= W - 2 then focused.dead = true; reap()  -- x: close
+          elseif x <= W - 4 then focus(nil) end          -- _: minimise to the desktop
         elseif focused then
           resume(focused, { e, ev[2], x, y - APPY() + 1, n = 4 })
         elseif e == "mouse_click" then
@@ -836,6 +941,17 @@ return function(env)
           desktopPage = math.max(1, math.min(desktopPages, desktopPage + ev[2]))
           wm.redraw()
         end
+
+      elseif (e == "key" or e == "key_up") and (ev[2] == keys.leftAlt or ev[2] == keys.rightAlt) then
+        altHeld = (e == "key")
+        if focused then resume(focused, ev) end
+
+      elseif e == "key" and ev[2] == keys.tab and altHeld and #procs > 0 then
+        -- Alt+Tab: the next open app (and round to the first)
+        local nxt = 1
+        for i, p in ipairs(procs) do if p == focused then nxt = i % #procs + 1 end end
+        menu = nil
+        focus(procs[nxt])
 
       elseif e == "char" or e == "key" or e == "key_up" or e == "paste" or e == "terminate" then
         if menu and (menu.quick or menu.tile) then
@@ -868,9 +984,25 @@ return function(env)
         if isWin() then wm.redraw() else drawBar() end
         restoreCursor()
 
+      elseif e == "hollow_wallpaper" then
+        loadWallpaper()
+        wm.redraw()
+
+      elseif e == "hollow_restyle" then
+        -- new colour scheme: the screen, apps and monitors all draw again
+        for _, p in ipairs(procs) do
+          p.win.setBackgroundColour(theme.bg); p.win.clear()
+          resume(p, { "term_resize", n = 1 })
+        end
+        wm.redraw()
+
       elseif e == "hollow_layout" then
         -- Settings changed the layout: move every app window and draw it all again
-        for _, p in ipairs(procs) do p.win.reposition(1, APPY(), W, H - 1) end
+        for _, p in ipairs(procs) do
+          p.win.reposition(1, APPY(), W, H - 1)
+          p.win.hollowControls = isWin()
+          resume(p, { "term_resize", n = 1 })
+        end
         menu = nil
         wm.redraw()
 

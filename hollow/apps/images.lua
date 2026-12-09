@@ -68,11 +68,17 @@ local function draw()
     rows[#rows + 1] = { idx = i + scroll, x = 1, y = y, w = w, h = 1 }
   end
   ui.fill(1, h, w, 1, theme.panel)
-  local items = { { id = "url", label = "URL" },
-    { id = "dither", label = "Smooth: " .. ({ auto = "auto", on = "on", off = "off" })[ic.dither], bg = theme.bar, fg = theme.text } }
-  if not onMonitor then items[#items + 1] = { id = "bar", label = ic.keepBar and "Colours: 12" or "Colours: 16", bg = theme.bar, fg = theme.text } end
+  local items = { { id = "url", label = "URL" } }
+  if not (sel and files[sel]) then
+    -- picture settings show when nothing is picked (click an empty spot to un-pick)
+    items[#items + 1] = { id = "dither", label = "Smooth: " .. ({ auto = "auto", on = "on", off = "off" })[ic.dither], bg = theme.bar, fg = theme.text }
+    if not onMonitor then items[#items + 1] = { id = "bar", label = ic.keepBar and "Colours: 12" or "Colours: 16", bg = theme.bar, fg = theme.text } end
+  end
   if sel and files[sel] then
     items[#items + 1] = { id = "view", label = "View", bg = theme.ok, fg = colors.black }
+    if not onMonitor and files[sel].name:lower():match("%.png$") then
+      items[#items + 1] = { id = "wallpaper", label = "Wallpaper", bg = theme.bar, fg = theme.text }
+    end
     items[#items + 1] = { id = "rename", label = "Rename", bg = theme.bar, fg = theme.text }
     items[#items + 1] = { id = "delete", label = "Delete", bg = theme.bar, fg = theme.err }
   end
@@ -248,6 +254,24 @@ local function act(id)
       "16: the best picture (the top bar changes colour while viewing)", "12: keep the top bar's own colours" })
     if i then ic.keepBar = i == 2; hollow.saveConfig() end
   elseif id == "view" and f then view(f)
+  elseif id == "wallpaper" and f then
+    -- render it for the desktop using the screen's own 16 colours, so apps and icons keep theirs
+    local data = readFile(f.path, true)
+    if not data then ui.alert("Images", "Couldn't open " .. f.name .. "."); return end
+    local w, h = term.getSize()
+    local tick = progress("Making a wallpaper")
+    local pw, ph, r, g, b = png.decode(data, w * 2, h * 3, { yield = tick, bg = { 0, 0, 0 } })
+    if not pw then ui.alert("Images", tostring(ph)); return end
+    local keep = {}
+    for c, hex in pairs(theme.palette) do keep[c] = { math.floor(hex / 65536) % 256, math.floor(hex / 256) % 256, hex % 256 } end
+    local pic = picture.render(pw, ph, r, g, b, w, h, function() tick() end, keep, { dither = true, fill = true })
+    local out = fs.open("/hollow/data/wallpaper.dat", "wb")
+    out.write(textutils.serialize({ rows = pic.rows, x = pic.x, y = pic.y, w = w, h = h, scheme = theme.schemeId }))
+    out.close()
+    cfg.wallpaper = "picture"
+    hollow.saveConfig()
+    os.queueEvent("hollow_wallpaper")
+    ui.alert("Wallpaper", f.name .. " is your desktop wallpaper now. Change it back from the desktop: right-click an empty spot > Wallpaper.")
   elseif id == "rename" and f then
     local n = ui.prompt("Rename", "New name:", f.name:gsub("%.%w+$", ""))
     if n and n ~= "" then
@@ -275,11 +299,14 @@ while true do
     local id = ui.hitAny(btns, x, y)
     if id then act(id); if not viewing then draw() end
     else
+      local hitRow = false
       for _, r in ipairs(rows) do
         if ui.hit(r, x, y) then
+          hitRow = true
           if sel == r.idx then view(files[sel]) else sel = r.idx end
         end
       end
+      if not hitRow and y > 1 then sel = nil end
       if not viewing then draw() end
     end
   elseif e == "mouse_scroll" then scroll = math.max(0, scroll + a); draw()

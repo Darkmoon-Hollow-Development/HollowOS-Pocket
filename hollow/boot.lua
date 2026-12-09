@@ -2,7 +2,7 @@
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.25.0"
+local VERSION = "1.26.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -147,6 +147,7 @@ if displayName then
 end
 term.redirect(native)
 
+theme.setScheme(config.scheme)
 theme.apply(native)
 theme.setAccent(config.accent)
 
@@ -497,6 +498,14 @@ function hollow.setUserPassword(name, pw)
   end
   saveConfig()
 end
+function hollow.setScheme(id)
+  theme.setScheme(id)
+  config.scheme = theme.schemeId
+  saveConfig()
+  theme.apply()
+  os.queueEvent("hollow_restyle") -- every app redraws in the new colours
+end
+
 function hollow.setAccent(id)
   theme.setAccent(id)
   config.accent = theme.accentId
