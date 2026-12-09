@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.9.0 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.9.1 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.9.0"
+local VERSION = "1.9.1"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.30.0"
+local VERSION = "1.31.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -456,8 +456,8 @@ local function registerApps()
   local at = #apps + 1
   for i, a in ipairs(apps) do if a.id == "settings" then at = i end end
   for _, s in ipairs(config.storeApps or {}) do
-    local path = ROOT .. "/store/" .. s.id .. ".lua"
-    if fs.exists(path) then
+    local path = s.path or (ROOT .. "/store/" .. s.id .. ".lua")
+    if fs.exists(path) then -- (an app on a disk that's been taken out just isn't listed)
       table.insert(apps, at, { id = "store_" .. s.id, name = s.name, icon = tostring(s.icon or "??"),
         bg = colors[s.bg] or colors.gray, fg = colors[s.fg] or colors.white, path = path, store = true })
       at = at + 1
@@ -641,7 +641,7 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.9.0",
+  version = "1.9.1",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
   apps = { "base", "quests", "alerts", "messages", "network", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "settings" },
@@ -1883,6 +1883,7 @@ local png = dofile("/hollow/lib/png.lua")
 local picture = dofile("/hollow/lib/picture.lua")
 
 local DIR = "/images"
+local disks = dofile("/hollow/lib/disks.lua")
 local FOLDERS = { "/images", "/downloads" }
 local EXT = { png = true, bimg = true, nfp = true }
 if not fs.exists(DIR) then fs.makeDir(DIR) end
@@ -1897,7 +1898,9 @@ local viewing = nil   -- the picture being shown, while viewing
 
 local function scan()
   files = {}
-  for _, d in ipairs(FOLDERS) do
+  local folders = { table.unpack(FOLDERS) }
+  for i, d in ipairs(disks.folders("images")) do if i > 1 then folders[#folders + 1] = d end end
+  for _, d in ipairs(folders) do
     if fs.isDir(d) then
       for _, f in ipairs(fs.list(d)) do
         local ext = f:match("%.(%w+)$")
@@ -2054,12 +2057,18 @@ local function view(f)
   viewing = pic
 end
 
-local function fileName(url)
+-- where a new picture goes: the computer, or a disk when the computer is short of room
+local function saveDir(size)
+  return disks.place("images", size) or DIR
+end
+
+local function fileName(url, size)
   local n = url:gsub("[?#].*$", ""):match("([^/]+)$") or "picture"
   n = n:gsub("%.%w+$", ""):gsub("[^%w%-_ ]", "")
   if n == "" then n = "picture" end
-  local p, i = fs.combine(DIR, n .. ".png"), 2
-  while fs.exists(p) do p = fs.combine(DIR, n .. "-" .. i .. ".png"); i = i + 1 end
+  local dir = saveDir(size)
+  local p, i = fs.combine(dir, n .. ".png"), 2
+  while fs.exists(p) do p = fs.combine(dir, n .. "-" .. i .. ".png"); i = i + 1 end
   return p
 end
 
@@ -2087,9 +2096,10 @@ local function fromUrl()
   end
   if not data then ui.alert("Images", "Couldn't download that picture."); return end
   if not png.isPNG(data) then ui.alert("Images", "That address isn't a picture HollowOS can read."); return end
-  local path = fileName(url)
+  local path = fileName(url, #data)
+  if fs.getFreeSpace(fs.getDir(path)) < #data then ui.alert("Images", "There's no room for that picture, on the computer or a disk."); return end
   local f = fs.open(path, "wb"); f.write(data); f.close()
-  hollow.notify("Saved " .. fs.getName(path))
+  hollow.notify("Saved " .. fs.getName(path) .. (path:match("^/?disk") and (" on " .. path:match("^/?(disk%d*)")) or ""))
   scan()
   for i, x in ipairs(files) do if x.path == "/" .. path or x.path == path then sel = i end end
 end
@@ -2101,11 +2111,13 @@ local function imported(transfer)
     local name = file.getName():gsub("^.*[/\\]", "")
     local ext = (name:match("%.(%w+)$") or ""):lower()
     if EXT[ext] then
-      local path = fs.combine(DIR, name)
+      local data0 = file.readAll()
+      local dir = saveDir(#data0)
+      local path = fs.combine(dir, name)
       local i = 2
-      while fs.exists(path) do path = fs.combine(DIR, name:gsub("(%.%w+)$", "-" .. i .. "%1")); i = i + 1 end
+      while fs.exists(path) do path = fs.combine(dir, name:gsub("(%.%w+)$", "-" .. i .. "%1")); i = i + 1 end
       local out = fs.open(path, "wb")
-      out.write(file.readAll())
+      out.write(data0)
       out.close()
       n = n + 1
     else
@@ -2140,7 +2152,10 @@ local function act(id)
     local keep = {}
     for c, hex in pairs(theme.palette) do keep[c] = { math.floor(hex / 65536) % 256, math.floor(hex / 256) % 256, hex % 256 } end
     local pic = picture.render(pw, ph, r, g, b, w, h, function() tick() end, keep, { dither = true, fill = true })
-    local out = fs.open("/hollow/data/wallpaper.dat", "wb")
+    local wdir = disks.place("data", 40000) or "/hollow/data"
+    if cfg.wallpaperPath and fs.exists(cfg.wallpaperPath) then fs.delete(cfg.wallpaperPath) end
+    cfg.wallpaperPath = wdir .. "/wallpaper.dat"
+    local out = fs.open(cfg.wallpaperPath, "wb")
     out.write(textutils.serialize({ rows = pic.rows, x = pic.x, y = pic.y, w = w, h = h, scheme = theme.schemeId }))
     out.close()
     cfg.wallpaper = "picture"
@@ -3214,7 +3229,8 @@ local function draw()
   local scLabel = "Darkmoon Hollow"
   for _, sc in ipairs(theme.schemes) do if sc.id == theme.schemeId then scLabel = sc.label end end
   item("scheme", "Colours", scLabel)
-  item("disk", "Disk space", math.floor(fs.getFreeSpace("/") / 1024) .. "K free", fs.getFreeSpace("/") < 120000 and theme.warn or nil)
+  local dfree, dn = dofile("/hollow/lib/disks.lua").totals()
+  item("disk", "Disk space", math.floor(dfree / 1024) .. "K free" .. (dn > 0 and (" (" .. dn .. " disk" .. (dn == 1 and "" or "s") .. ")") or ""), fs.getFreeSpace("/") < 120000 and theme.warn or nil)
   item("layout", "Layout", cfg.layout == "classic" and "Classic" or "Windows")
   item("label", "Computer name", os.getComputerLabel() or "(none)")
   item("user", "Username", cfg.user or "-")
@@ -3365,16 +3381,61 @@ local function spare(p)
     or p:match("^/hollow/%.backup/") or p:match("^/hollow/%.update/")
 end
 
-local function disk()
+-- move every picture on the computer to disks with room
+local function movePictures(D)
+  local moved, left = 0, 0
+  for _, dir in ipairs({ "/images" }) do
+    if fs.isDir(dir) then
+      for _, n in ipairs(fs.list(dir)) do
+        local p = fs.combine(dir, n)
+        if not fs.isDir(p) then
+          local size = fs.getSize(p)
+          local best
+          for _, d in ipairs(D.list()) do if d.free - size > 2048 and (not best or d.free > best.free) then best = d end end
+          if best then
+            local to = best.mount .. "/hollow/images"
+            if not fs.exists(to) then fs.makeDir(to) end
+            local dest, k = fs.combine(to, n), 2
+            while fs.exists(dest) do dest = fs.combine(to, n:gsub("(%.%w+)$", "-" .. k .. "%1")); k = k + 1 end
+            fs.move(p, dest)
+            moved = moved + 1
+          else left = left + 1 end
+        end
+      end
+    end
+  end
+  return moved, left
+end
+
+local function diskSpace()
+  local D = dofile("/hollow/lib/disks.lua")
   local free = fs.getFreeSpace("/")
   local used = 0
-  for _, f in ipairs(bigFiles()) do used = used + f.size end
-  local i = ui.choose(math.floor(used / 1024) .. "K used, " .. math.floor(free / 1024) .. "K free", {
-    "Clean up: old update backup and leftovers", "Biggest files" })
-  if i == 1 then
+  for _, f in ipairs(bigFiles()) do if not f.path:match("^/disk") then used = used + f.size end end
+  local drives = D.list()
+  local opts = { "Clean up: old update backup and leftovers", "Biggest files" }
+  if #drives > 0 then
+    opts[#opts + 1] = "Move pictures to disks"
+    for _, d in ipairs(drives) do
+      opts[#opts + 1] = d.mount:sub(2) .. ": " .. math.floor(d.free / 1024) .. "K free" .. (d.label and ("  (" .. d.label .. ")") or "")
+    end
+  else
+    opts[#opts + 1] = "Add disk drives for more room..."
+  end
+  local i = ui.choose("Computer: " .. math.floor(used / 1024) .. "K used, " .. math.floor(free / 1024) .. "K free", opts)
+  if i == 3 and #drives == 0 then
+    ui.alert("Disk drives", "Put a Disk Drive next to the computer (or on a wired modem) with a floppy disk in it. HollowOS then saves pictures, App Store apps, a picture wallpaper and update backups on disks whenever the computer is short of room, and keeps " .. math.floor(D.RESERVE / 1024) .. "K free on the computer for updates.")
+  elseif i == 3 then
+    local moved, left = movePictures(D)
+    ui.alert("Move pictures", moved .. " moved to disks" .. (left > 0 and (", " .. left .. " didn't fit") or "") .. ". They still show in Images.")
+  elseif i and i > 3 then
+    local d = drives[i - 3]
+    local nlabel = ui.prompt("Disk label", "A name for " .. d.mount:sub(2) .. " (shown in Files and here):", d.label or "")
+    if nlabel then pcall(disk.setLabel, d.name, nlabel ~= "" and nlabel or nil) end
+  elseif i == 1 then
     local before = fs.getFreeSpace("/")
-    for _, p in ipairs({ "/hollow/.backup", "/hollow/.update" }) do if fs.exists(p) then fs.delete(p) end end
-    ui.alert("Clean up", "Freed " .. math.floor((fs.getFreeSpace("/") - before) / 1024) .. "K.")
+    for _, p in ipairs({ "/hollow/.backup", "/hollow/.update", cfg.updateBackup }) do if p and fs.exists(p) then fs.delete(p) end end
+    ui.alert("Clean up", "Freed " .. math.floor((fs.getFreeSpace("/") - before) / 1024) .. "K on the computer.")
   elseif i == 2 then
     while true do
       local list = bigFiles()
@@ -3397,7 +3458,7 @@ local function disk()
 end
 
 local function act(id)
-  if id == "disk" then disk()
+  if id == "disk" then diskSpace()
   elseif id == "scheme" then
     local opts = {}
     for i, sc in ipairs(theme.schemes) do opts[i] = sc.label end
@@ -3599,16 +3660,20 @@ local function install(a)
   local body, e = get(raw(a.path))
   if not body then ui.alert("App Store", "Download failed: " .. tostring(e)); return end
   if hollow.sha256(body) ~= a.sha256 then ui.alert("App Store", "The download didn't match the store's checksum, so it wasn't installed."); return end
-  if not fs.exists("/hollow/store") then fs.makeDir("/hollow/store") end
-  local f = fs.open("/hollow/store/" .. a.id .. ".lua", "wb")
+  local old = select(2, installed(a.id))
+  if old and old.path and fs.exists(old.path) then fs.delete(old.path) end
+  local dir = dofile("/hollow/lib/disks.lua").place("store", #body)
+  if not dir then ui.alert("App Store", "There's no room for " .. a.name .. " on the computer or a disk. Settings > Disk space can free some."); return end
+  local path = dir .. "/" .. a.id .. ".lua"
+  local f = fs.open(path, "wb")
   f.write(body)
   f.close()
   local i = installed(a.id)
-  local entry = { id = a.id, name = a.name, icon = a.icon, bg = a.bg, fg = a.fg, sha256 = a.sha256 }
+  local entry = { id = a.id, name = a.name, icon = a.icon, bg = a.bg, fg = a.fg, sha256 = a.sha256, path = path }
   if i then cfg.storeApps[i] = entry else cfg.storeApps[#cfg.storeApps + 1] = entry end
   hollow.saveConfig()
   hollow.registerApps()
-  hollow.notify(a.name .. " installed: it's on the desktop and in Start", 4)
+  hollow.notify(a.name .. " installed" .. (path:match("^/disk") and (" on " .. path:match("^/(disk%d*)")) or "") .. ": it's on the desktop and in Start", 4)
 end
 
 local function act(id)
@@ -3621,7 +3686,9 @@ local function act(id)
     if ui.confirm("Remove", "Remove " .. a.name .. "?", "Remove", true) then
       local i = installed(a.id)
       if i then table.remove(cfg.storeApps, i) end
-      if fs.exists("/hollow/store/" .. a.id .. ".lua") then fs.delete("/hollow/store/" .. a.id .. ".lua") end
+      local _, e = installed(a.id)
+      local p = (e and e.path) or ("/hollow/store/" .. a.id .. ".lua")
+      if fs.exists(p) then fs.delete(p) end
       hollow.saveConfig()
       hollow.registerApps()
     end
@@ -4182,6 +4249,15 @@ end
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.9.1",
+    summary = "Behind-the-scenes changes to match HollowOS 1.31.0 (disk drives as storage on computers).",
+    added = {},
+    changed = {
+      { "Shared code", "Images, the App Store and Settings > Disk space share code with the main edition. A pocket can't have disk drives attached, so on a pocket everything still saves to the pocket itself." },
+    },
+    removed = {},
+  },
+  {
     version = "1.9.0",
     summary = "Quests gets pins, search, and Settings shows your disk space with a clean-up.",
     added = {
@@ -4373,6 +4449,74 @@ return {
     removed = {},
   },
 }
+]] },
+  { path = "hollow/lib/disks.lua", data = [[
+-- HollowOS disks: floppy disks in attached Disk Drives become extra storage.
+-- Pictures, App Store apps, a picture wallpaper and update backups go on the computer while it has
+-- room (keeping RESERVE free for updates), and on a disk when it doesn't.
+local D = {}
+D.RESERVE = 150 * 1024
+
+local ROOT = { images = "/images", store = "/hollow/store", backup = "/hollow/.backup", data = "/hollow/data" }
+
+-- every drive with a disk in it: { name, mount, label, free, size }
+function D.list()
+  local out = {}
+  for _, n in ipairs(peripheral.getNames()) do
+    if peripheral.getType(n) == "drive" and disk.hasData(n) then
+      local mount = "/" .. disk.getMountPath(n)
+      local ok, free = pcall(fs.getFreeSpace, mount)
+      local cap = fs.getCapacity and select(2, pcall(fs.getCapacity, mount)) or nil
+      out[#out + 1] = { name = n, mount = mount, label = disk.getLabel(n), free = ok and free or 0,
+        size = type(cap) == "number" and cap or nil }
+    end
+  end
+  table.sort(out, function(a, b) return a.mount < b.mount end)
+  return out
+end
+
+local function folderOn(d, kind) return d.mount .. "/hollow/" .. kind end
+
+-- A folder with room for `size` bytes of `kind` (images, store, backup, data), or nil if nothing has room.
+-- keepReserve = false lets it use the computer's reserve too.
+function D.place(kind, size, keepReserve)
+  size = size or 0
+  local reserve = keepReserve == false and 4096 or D.RESERVE
+  if fs.getFreeSpace("/") - size > reserve then
+    if not fs.exists(ROOT[kind]) then fs.makeDir(ROOT[kind]) end
+    return ROOT[kind], false
+  end
+  local best = nil
+  for _, d in ipairs(D.list()) do
+    if d.free - size > 2048 and (not best or d.free > best.free) then best = d end
+  end
+  if best then
+    local f = folderOn(best, kind)
+    if not fs.exists(f) then fs.makeDir(f) end
+    return f, true
+  end
+  return nil
+end
+
+-- every folder that may hold `kind`: the computer's first, then each disk's
+function D.folders(kind)
+  local out = { ROOT[kind] }
+  for _, d in ipairs(D.list()) do
+    local f = folderOn(d, kind)
+    if fs.isDir(f) then out[#out + 1] = f end
+  end
+  return out
+end
+
+-- free space on the computer and every disk, in bytes
+function D.totals()
+  local free = fs.getFreeSpace("/")
+  local n = 0
+  for _, d in ipairs(D.list()) do free = free + d.free; n = n + 1 end
+  return free, n
+end
+
+return D
 ]] },
   { path = "hollow/lib/html.lua", data = [[
 -- HollowOS HTML renderer: turns a web page into lines of coloured text with clickable links.
@@ -6590,7 +6734,7 @@ return function(env)
   local function loadWallpaper()
     wallpaperPic = nil
     if hollow.config.wallpaper ~= "picture" then return end
-    local f = fs.open("/hollow/data/wallpaper.dat", "rb")
+    local f = fs.open(hollow.config.wallpaperPath or "/hollow/data/wallpaper.dat", "rb")
     if not f then return end
     local t = textutils.unserialize(f.readAll())
     f.close()
@@ -8038,6 +8182,9 @@ local FIRST_CHECK = 20               -- seconds after boot
 local EVERY = 6 * 3600 * 1000        -- between checks, in real-world milliseconds
 local STAGE = hollow.root .. "/.update"
 local BACKUP = hollow.root .. "/.backup"
+cfg.updateBackup = cfg.updateBackup or BACKUP
+-- the backup may be on a disk (when the computer was short of room)
+if cfg.updateBackup ~= BACKUP and fs.exists(cfg.updateBackup) then BACKUP = cfg.updateBackup end
 
 local up = {
   current = hollow.version,
@@ -8156,6 +8303,8 @@ function up.install()
   -- the last update's backup and any half-finished download only take up room: clear them first
   if fs.exists(STAGE) then fs.delete(STAGE) end
   if fs.exists(BACKUP) then fs.delete(BACKUP) end
+  if cfg.updateBackup and fs.exists(cfg.updateBackup) then fs.delete(cfg.updateBackup) end
+  BACKUP = hollow.root .. "/.backup"
   -- room needed: how much bigger the changed files get (they replace the old ones)
   local need, old = 0, 0
   for _, f in ipairs(todo) do
@@ -8189,6 +8338,13 @@ function up.install()
   -- swap the files in, keeping the old ones in /hollow/.backup if there's room for them
   say("installing", "Installing " .. (hollow.name or "HollowOS") .. " " .. m.version .. "...")
   local backup = fs.getFreeSpace("/") - math.max(0, need) > old + 8192
+  -- no room on the computer: a disk will do
+  if not backup then
+    local dir = dofile("/hollow/lib/disks.lua").place("backup", old + 8192)
+    if dir and dir:match("^/disk") then BACKUP = dir; backup = true end
+  end
+  cfg.updateBackup = BACKUP
+  hollow.saveConfig()
   for i, f in ipairs(todo) do
     local dest = "/" .. f.path
     if fs.exists(dest) then

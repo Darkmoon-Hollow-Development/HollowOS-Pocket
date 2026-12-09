@@ -25,7 +25,8 @@ local function draw()
   local scLabel = "Darkmoon Hollow"
   for _, sc in ipairs(theme.schemes) do if sc.id == theme.schemeId then scLabel = sc.label end end
   item("scheme", "Colours", scLabel)
-  item("disk", "Disk space", math.floor(fs.getFreeSpace("/") / 1024) .. "K free", fs.getFreeSpace("/") < 120000 and theme.warn or nil)
+  local dfree, dn = dofile("/hollow/lib/disks.lua").totals()
+  item("disk", "Disk space", math.floor(dfree / 1024) .. "K free" .. (dn > 0 and (" (" .. dn .. " disk" .. (dn == 1 and "" or "s") .. ")") or ""), fs.getFreeSpace("/") < 120000 and theme.warn or nil)
   item("layout", "Layout", cfg.layout == "classic" and "Classic" or "Windows")
   item("label", "Computer name", os.getComputerLabel() or "(none)")
   item("user", "Username", cfg.user or "-")
@@ -176,16 +177,61 @@ local function spare(p)
     or p:match("^/hollow/%.backup/") or p:match("^/hollow/%.update/")
 end
 
-local function disk()
+-- move every picture on the computer to disks with room
+local function movePictures(D)
+  local moved, left = 0, 0
+  for _, dir in ipairs({ "/images" }) do
+    if fs.isDir(dir) then
+      for _, n in ipairs(fs.list(dir)) do
+        local p = fs.combine(dir, n)
+        if not fs.isDir(p) then
+          local size = fs.getSize(p)
+          local best
+          for _, d in ipairs(D.list()) do if d.free - size > 2048 and (not best or d.free > best.free) then best = d end end
+          if best then
+            local to = best.mount .. "/hollow/images"
+            if not fs.exists(to) then fs.makeDir(to) end
+            local dest, k = fs.combine(to, n), 2
+            while fs.exists(dest) do dest = fs.combine(to, n:gsub("(%.%w+)$", "-" .. k .. "%1")); k = k + 1 end
+            fs.move(p, dest)
+            moved = moved + 1
+          else left = left + 1 end
+        end
+      end
+    end
+  end
+  return moved, left
+end
+
+local function diskSpace()
+  local D = dofile("/hollow/lib/disks.lua")
   local free = fs.getFreeSpace("/")
   local used = 0
-  for _, f in ipairs(bigFiles()) do used = used + f.size end
-  local i = ui.choose(math.floor(used / 1024) .. "K used, " .. math.floor(free / 1024) .. "K free", {
-    "Clean up: old update backup and leftovers", "Biggest files" })
-  if i == 1 then
+  for _, f in ipairs(bigFiles()) do if not f.path:match("^/disk") then used = used + f.size end end
+  local drives = D.list()
+  local opts = { "Clean up: old update backup and leftovers", "Biggest files" }
+  if #drives > 0 then
+    opts[#opts + 1] = "Move pictures to disks"
+    for _, d in ipairs(drives) do
+      opts[#opts + 1] = d.mount:sub(2) .. ": " .. math.floor(d.free / 1024) .. "K free" .. (d.label and ("  (" .. d.label .. ")") or "")
+    end
+  else
+    opts[#opts + 1] = "Add disk drives for more room..."
+  end
+  local i = ui.choose("Computer: " .. math.floor(used / 1024) .. "K used, " .. math.floor(free / 1024) .. "K free", opts)
+  if i == 3 and #drives == 0 then
+    ui.alert("Disk drives", "Put a Disk Drive next to the computer (or on a wired modem) with a floppy disk in it. HollowOS then saves pictures, App Store apps, a picture wallpaper and update backups on disks whenever the computer is short of room, and keeps " .. math.floor(D.RESERVE / 1024) .. "K free on the computer for updates.")
+  elseif i == 3 then
+    local moved, left = movePictures(D)
+    ui.alert("Move pictures", moved .. " moved to disks" .. (left > 0 and (", " .. left .. " didn't fit") or "") .. ". They still show in Images.")
+  elseif i and i > 3 then
+    local d = drives[i - 3]
+    local nlabel = ui.prompt("Disk label", "A name for " .. d.mount:sub(2) .. " (shown in Files and here):", d.label or "")
+    if nlabel then pcall(disk.setLabel, d.name, nlabel ~= "" and nlabel or nil) end
+  elseif i == 1 then
     local before = fs.getFreeSpace("/")
-    for _, p in ipairs({ "/hollow/.backup", "/hollow/.update" }) do if fs.exists(p) then fs.delete(p) end end
-    ui.alert("Clean up", "Freed " .. math.floor((fs.getFreeSpace("/") - before) / 1024) .. "K.")
+    for _, p in ipairs({ "/hollow/.backup", "/hollow/.update", cfg.updateBackup }) do if p and fs.exists(p) then fs.delete(p) end end
+    ui.alert("Clean up", "Freed " .. math.floor((fs.getFreeSpace("/") - before) / 1024) .. "K on the computer.")
   elseif i == 2 then
     while true do
       local list = bigFiles()
@@ -208,7 +254,7 @@ local function disk()
 end
 
 local function act(id)
-  if id == "disk" then disk()
+  if id == "disk" then diskSpace()
   elseif id == "scheme" then
     local opts = {}
     for i, sc in ipairs(theme.schemes) do opts[i] = sc.label end

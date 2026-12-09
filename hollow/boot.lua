@@ -2,7 +2,7 @@
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.30.0"
+local VERSION = "1.31.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -448,8 +448,8 @@ local function registerApps()
   local at = #apps + 1
   for i, a in ipairs(apps) do if a.id == "settings" then at = i end end
   for _, s in ipairs(config.storeApps or {}) do
-    local path = ROOT .. "/store/" .. s.id .. ".lua"
-    if fs.exists(path) then
+    local path = s.path or (ROOT .. "/store/" .. s.id .. ".lua")
+    if fs.exists(path) then -- (an app on a disk that's been taken out just isn't listed)
       table.insert(apps, at, { id = "store_" .. s.id, name = s.name, icon = tostring(s.icon or "??"),
         bg = colors[s.bg] or colors.gray, fg = colors[s.fg] or colors.white, path = path, store = true })
       at = at + 1

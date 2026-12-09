@@ -181,7 +181,7 @@ return function(env)
   local function loadWallpaper()
     wallpaperPic = nil
     if hollow.config.wallpaper ~= "picture" then return end
-    local f = fs.open("/hollow/data/wallpaper.dat", "rb")
+    local f = fs.open(hollow.config.wallpaperPath or "/hollow/data/wallpaper.dat", "rb")
     if not f then return end
     local t = textutils.unserialize(f.readAll())
     f.close()

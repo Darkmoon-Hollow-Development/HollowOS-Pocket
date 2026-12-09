@@ -8,6 +8,7 @@ local png = dofile("/hollow/lib/png.lua")
 local picture = dofile("/hollow/lib/picture.lua")
 
 local DIR = "/images"
+local disks = dofile("/hollow/lib/disks.lua")
 local FOLDERS = { "/images", "/downloads" }
 local EXT = { png = true, bimg = true, nfp = true }
 if not fs.exists(DIR) then fs.makeDir(DIR) end
@@ -22,7 +23,9 @@ local viewing = nil   -- the picture being shown, while viewing
 
 local function scan()
   files = {}
-  for _, d in ipairs(FOLDERS) do
+  local folders = { table.unpack(FOLDERS) }
+  for i, d in ipairs(disks.folders("images")) do if i > 1 then folders[#folders + 1] = d end end
+  for _, d in ipairs(folders) do
     if fs.isDir(d) then
       for _, f in ipairs(fs.list(d)) do
         local ext = f:match("%.(%w+)$")
@@ -179,12 +182,18 @@ local function view(f)
   viewing = pic
 end
 
-local function fileName(url)
+-- where a new picture goes: the computer, or a disk when the computer is short of room
+local function saveDir(size)
+  return disks.place("images", size) or DIR
+end
+
+local function fileName(url, size)
   local n = url:gsub("[?#].*$", ""):match("([^/]+)$") or "picture"
   n = n:gsub("%.%w+$", ""):gsub("[^%w%-_ ]", "")
   if n == "" then n = "picture" end
-  local p, i = fs.combine(DIR, n .. ".png"), 2
-  while fs.exists(p) do p = fs.combine(DIR, n .. "-" .. i .. ".png"); i = i + 1 end
+  local dir = saveDir(size)
+  local p, i = fs.combine(dir, n .. ".png"), 2
+  while fs.exists(p) do p = fs.combine(dir, n .. "-" .. i .. ".png"); i = i + 1 end
   return p
 end
 
@@ -212,9 +221,10 @@ local function fromUrl()
   end
   if not data then ui.alert("Images", "Couldn't download that picture."); return end
   if not png.isPNG(data) then ui.alert("Images", "That address isn't a picture HollowOS can read."); return end
-  local path = fileName(url)
+  local path = fileName(url, #data)
+  if fs.getFreeSpace(fs.getDir(path)) < #data then ui.alert("Images", "There's no room for that picture, on the computer or a disk."); return end
   local f = fs.open(path, "wb"); f.write(data); f.close()
-  hollow.notify("Saved " .. fs.getName(path))
+  hollow.notify("Saved " .. fs.getName(path) .. (path:match("^/?disk") and (" on " .. path:match("^/?(disk%d*)")) or ""))
   scan()
   for i, x in ipairs(files) do if x.path == "/" .. path or x.path == path then sel = i end end
 end
@@ -226,11 +236,13 @@ local function imported(transfer)
     local name = file.getName():gsub("^.*[/\\]", "")
     local ext = (name:match("%.(%w+)$") or ""):lower()
     if EXT[ext] then
-      local path = fs.combine(DIR, name)
+      local data0 = file.readAll()
+      local dir = saveDir(#data0)
+      local path = fs.combine(dir, name)
       local i = 2
-      while fs.exists(path) do path = fs.combine(DIR, name:gsub("(%.%w+)$", "-" .. i .. "%1")); i = i + 1 end
+      while fs.exists(path) do path = fs.combine(dir, name:gsub("(%.%w+)$", "-" .. i .. "%1")); i = i + 1 end
       local out = fs.open(path, "wb")
-      out.write(file.readAll())
+      out.write(data0)
       out.close()
       n = n + 1
     else
@@ -265,7 +277,10 @@ local function act(id)
     local keep = {}
     for c, hex in pairs(theme.palette) do keep[c] = { math.floor(hex / 65536) % 256, math.floor(hex / 256) % 256, hex % 256 } end
     local pic = picture.render(pw, ph, r, g, b, w, h, function() tick() end, keep, { dither = true, fill = true })
-    local out = fs.open("/hollow/data/wallpaper.dat", "wb")
+    local wdir = disks.place("data", 40000) or "/hollow/data"
+    if cfg.wallpaperPath and fs.exists(cfg.wallpaperPath) then fs.delete(cfg.wallpaperPath) end
+    cfg.wallpaperPath = wdir .. "/wallpaper.dat"
+    local out = fs.open(cfg.wallpaperPath, "wb")
     out.write(textutils.serialize({ rows = pic.rows, x = pic.x, y = pic.y, w = w, h = h, scheme = theme.schemeId }))
     out.close()
     cfg.wallpaper = "picture"

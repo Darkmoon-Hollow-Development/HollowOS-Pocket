@@ -6,6 +6,25 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.9.1
+
+### Summary
+
+Behind-the-scenes changes to match HollowOS 1.31.0 (disk drives as storage on computers).
+
+### Added
+
+- Nothing.
+
+### Changed
+
+- **Shared code**
+  - Images, the App Store and Settings > Disk space share code with the main edition. A pocket can't have disk drives attached, so on a pocket everything still saves to the pocket itself.
+
+### Removed
+
+- Nothing.
+
 ## 1.9.0
 
 ### Summary

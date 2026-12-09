@@ -23,6 +23,9 @@ local FIRST_CHECK = 20               -- seconds after boot
 local EVERY = 6 * 3600 * 1000        -- between checks, in real-world milliseconds
 local STAGE = hollow.root .. "/.update"
 local BACKUP = hollow.root .. "/.backup"
+cfg.updateBackup = cfg.updateBackup or BACKUP
+-- the backup may be on a disk (when the computer was short of room)
+if cfg.updateBackup ~= BACKUP and fs.exists(cfg.updateBackup) then BACKUP = cfg.updateBackup end
 
 local up = {
   current = hollow.version,
@@ -141,6 +144,8 @@ function up.install()
   -- the last update's backup and any half-finished download only take up room: clear them first
   if fs.exists(STAGE) then fs.delete(STAGE) end
   if fs.exists(BACKUP) then fs.delete(BACKUP) end
+  if cfg.updateBackup and fs.exists(cfg.updateBackup) then fs.delete(cfg.updateBackup) end
+  BACKUP = hollow.root .. "/.backup"
   -- room needed: how much bigger the changed files get (they replace the old ones)
   local need, old = 0, 0
   for _, f in ipairs(todo) do
@@ -174,6 +179,13 @@ function up.install()
   -- swap the files in, keeping the old ones in /hollow/.backup if there's room for them
   say("installing", "Installing " .. (hollow.name or "HollowOS") .. " " .. m.version .. "...")
   local backup = fs.getFreeSpace("/") - math.max(0, need) > old + 8192
+  -- no room on the computer: a disk will do
+  if not backup then
+    local dir = dofile("/hollow/lib/disks.lua").place("backup", old + 8192)
+    if dir and dir:match("^/disk") then BACKUP = dir; backup = true end
+  end
+  cfg.updateBackup = BACKUP
+  hollow.saveConfig()
   for i, f in ipairs(todo) do
     local dest = "/" .. f.path
     if fs.exists(dest) then

@@ -84,16 +84,20 @@ local function install(a)
   local body, e = get(raw(a.path))
   if not body then ui.alert("App Store", "Download failed: " .. tostring(e)); return end
   if hollow.sha256(body) ~= a.sha256 then ui.alert("App Store", "The download didn't match the store's checksum, so it wasn't installed."); return end
-  if not fs.exists("/hollow/store") then fs.makeDir("/hollow/store") end
-  local f = fs.open("/hollow/store/" .. a.id .. ".lua", "wb")
+  local old = select(2, installed(a.id))
+  if old and old.path and fs.exists(old.path) then fs.delete(old.path) end
+  local dir = dofile("/hollow/lib/disks.lua").place("store", #body)
+  if not dir then ui.alert("App Store", "There's no room for " .. a.name .. " on the computer or a disk. Settings > Disk space can free some."); return end
+  local path = dir .. "/" .. a.id .. ".lua"
+  local f = fs.open(path, "wb")
   f.write(body)
   f.close()
   local i = installed(a.id)
-  local entry = { id = a.id, name = a.name, icon = a.icon, bg = a.bg, fg = a.fg, sha256 = a.sha256 }
+  local entry = { id = a.id, name = a.name, icon = a.icon, bg = a.bg, fg = a.fg, sha256 = a.sha256, path = path }
   if i then cfg.storeApps[i] = entry else cfg.storeApps[#cfg.storeApps + 1] = entry end
   hollow.saveConfig()
   hollow.registerApps()
-  hollow.notify(a.name .. " installed: it's on the desktop and in Start", 4)
+  hollow.notify(a.name .. " installed" .. (path:match("^/disk") and (" on " .. path:match("^/(disk%d*)")) or "") .. ": it's on the desktop and in Start", 4)
 end
 
 local function act(id)
@@ -106,7 +110,9 @@ local function act(id)
     if ui.confirm("Remove", "Remove " .. a.name .. "?", "Remove", true) then
       local i = installed(a.id)
       if i then table.remove(cfg.storeApps, i) end
-      if fs.exists("/hollow/store/" .. a.id .. ".lua") then fs.delete("/hollow/store/" .. a.id .. ".lua") end
+      local _, e = installed(a.id)
+      local p = (e and e.path) or ("/hollow/store/" .. a.id .. ".lua")
+      if fs.exists(p) then fs.delete(p) end
       hollow.saveConfig()
       hollow.registerApps()
     end

@@ -1,6 +1,15 @@
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.9.1",
+    summary = "Behind-the-scenes changes to match HollowOS 1.31.0 (disk drives as storage on computers).",
+    added = {},
+    changed = {
+      { "Shared code", "Images, the App Store and Settings > Disk space share code with the main edition. A pocket can't have disk drives attached, so on a pocket everything still saves to the pocket itself." },
+    },
+    removed = {},
+  },
+  {
     version = "1.9.0",
     summary = "Quests gets pins, search, and Settings shows your disk space with a clean-up.",
     added = {
