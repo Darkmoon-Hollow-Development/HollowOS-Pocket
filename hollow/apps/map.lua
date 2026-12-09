@@ -50,6 +50,7 @@ local function draw()
     { id = "fit", label = "All", bg = theme.bar, fg = theme.text },
     { id = "me", label = "Me", bg = followMe and theme.accent or theme.bar, fg = followMe and theme.onAccent or theme.text },
     { id = "labels", label = "Aa", bg = view.labels and theme.accent or theme.bar, fg = view.labels and theme.onAccent or theme.text },
+    { id = "land", label = "Land", bg = mc().terrain ~= false and theme.accent or theme.bar, fg = mc().terrain ~= false and theme.onAccent or theme.text },
   }, w)
   for k, v in pairs(r) do btns[k] = v end
   local pos = "X " .. math.floor(view.cx) .. "  Z " .. math.floor(view.cz)
@@ -59,7 +60,13 @@ local function draw()
   local listW = (w >= 45) and 19 or 0
   area = { x = 1, y = 2, w = w - listW, h = h - 2 }
   view.dim = mc().dim
+  view.terrain = (mc().terrain ~= false) and hollow.terrain or nil
   drawn = render.draw(ui, theme, area.x, area.y, area.w, area.h, view, map.markers())
+  local T = hollow.terrain
+  if mc().terrain ~= false and T and T.count == 0 and map.me then
+    local msg = map.scanner and map.scanner() and "Scanning the ground..." or "No land yet: needs a Geo Scanner (here, or on a turtle)"
+    ui.text(area.x + 1, area.y + area.h - 1, ui.trunc(msg, area.w - 2), theme.dim, theme.bg)
+  end
   if not map.me then
     local msg = "Position unknown: press Set pos"
     ui.text(area.x + 1, area.y + area.h - 2, ui.trunc(msg, area.w - 2), theme.warn, theme.bg)
@@ -148,6 +155,7 @@ local function act(id)
     view.cx, view.cz, view.scale = render.fit(map.markers(), area.w, area.h, mc().dim)
   elseif id == "me" then followMe = true; centreOnMe()
   elseif id == "labels" then view.labels = not view.labels
+  elseif id == "land" then mc().terrain = (mc().terrain == false); hollow.saveConfig()
   elseif id == "addwp" then
     local name = ui.prompt("New waypoint", "Name (for example: Stargate, Mine, Outpost):")
     if not name or name == "" then return end

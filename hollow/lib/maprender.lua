@@ -61,8 +61,32 @@ function M.draw(ui, theme, x0, y0, w, h, view, markers)
     local wz = top + row * s * ROW
     if math.floor(wz / step) ~= math.floor((wz + s * ROW) / step) then rows[#rows + 1] = row end
   end
+  -- the ground, where it's been scanned (view.terrain = lib/terrain.lua's table)
+  local ground = {}
+  local T = view.terrain
+  if T and T.count > 0 then
+    local bgHex = colors.toBlit(theme.bg)
+    for row = 0, h - 1 do
+      local wz = top + (row + 0.5) * s * ROW
+      local line, any = {}, false
+      ground[row] = {}
+      for col = 0, w - 1 do
+        local c = T.at(view.dim, left + (col + 0.5) * s, wz)
+        line[col + 1] = c or bgHex
+        if c then any = true; ground[row][col] = c end
+      end
+      if any then
+        local bg = table.concat(line)
+        term.setCursorPos(x0, y0 + row)
+        term.blit(string.rep(" ", w), string.rep(colors.toBlit(theme.text), w), bg)
+      end
+    end
+  end
   for _, row in ipairs(rows) do
-    for _, col in ipairs(cols) do ui.text(x0 + col, y0 + row, "+", theme.panel, theme.bg) end
+    for _, col in ipairs(cols) do
+      local c = ground[row] and ground[row][col]
+      if not c then ui.text(x0 + col, y0 + row, "+", theme.panel, theme.bg) end
+    end
   end
 
   -- markers: waypoints first, then computers, players, me on top

@@ -134,7 +134,8 @@ local function onMessage(id, m)
       sleep(2)
       os.reboot()
     elseif m.cmd == "style" and type(m.args) == "table" then
-      if m.args.layout then cfg.layout = (m.args.layout == "classic") and "classic" or nil; hollow.saveConfig(); os.queueEvent("hollow_layout") end
+      -- (a pocket keeps its phone layout)
+      if m.args.layout and not pocket then cfg.layout = (m.args.layout == "classic") and "classic" or nil; hollow.saveConfig(); os.queueEvent("hollow_layout") end
       if m.args.accent then hollow.setAccent(m.args.accent) end
       if m.args.scheme then hollow.setScheme(m.args.scheme) end
     end

@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.11.0 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.12.0 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.11.0"
+local VERSION = "1.12.0"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.33.0"
+local VERSION = "1.34.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -652,7 +652,7 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.11.0",
+  version = "1.12.0",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
   apps = { "base", "quests", "calendar", "alerts", "messages", "network", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "trash", "settings" },
@@ -2385,6 +2385,7 @@ local function draw()
     { id = "fit", label = "All", bg = theme.bar, fg = theme.text },
     { id = "me", label = "Me", bg = followMe and theme.accent or theme.bar, fg = followMe and theme.onAccent or theme.text },
     { id = "labels", label = "Aa", bg = view.labels and theme.accent or theme.bar, fg = view.labels and theme.onAccent or theme.text },
+    { id = "land", label = "Land", bg = mc().terrain ~= false and theme.accent or theme.bar, fg = mc().terrain ~= false and theme.onAccent or theme.text },
   }, w)
   for k, v in pairs(r) do btns[k] = v end
   local pos = "X " .. math.floor(view.cx) .. "  Z " .. math.floor(view.cz)
@@ -2394,7 +2395,13 @@ local function draw()
   local listW = (w >= 45) and 19 or 0
   area = { x = 1, y = 2, w = w - listW, h = h - 2 }
   view.dim = mc().dim
+  view.terrain = (mc().terrain ~= false) and hollow.terrain or nil
   drawn = render.draw(ui, theme, area.x, area.y, area.w, area.h, view, map.markers())
+  local T = hollow.terrain
+  if mc().terrain ~= false and T and T.count == 0 and map.me then
+    local msg = map.scanner and map.scanner() and "Scanning the ground..." or "No land yet: needs a Geo Scanner (here, or on a turtle)"
+    ui.text(area.x + 1, area.y + area.h - 1, ui.trunc(msg, area.w - 2), theme.dim, theme.bg)
+  end
   if not map.me then
     local msg = "Position unknown: press Set pos"
     ui.text(area.x + 1, area.y + area.h - 2, ui.trunc(msg, area.w - 2), theme.warn, theme.bg)
@@ -2483,6 +2490,7 @@ local function act(id)
     view.cx, view.cz, view.scale = render.fit(map.markers(), area.w, area.h, mc().dim)
   elseif id == "me" then followMe = true; centreOnMe()
   elseif id == "labels" then view.labels = not view.labels
+  elseif id == "land" then mc().terrain = (mc().terrain == false); hollow.saveConfig()
   elseif id == "addwp" then
     local name = ui.prompt("New waypoint", "Name (for example: Stargate, Mine, Outpost):")
     if not name or name == "" then return end
@@ -3359,7 +3367,8 @@ local function draw()
   item("scheme", "Colours", scLabel)
   local dfree, dn = dofile("/hollow/lib/disks.lua").totals()
   item("disk", "Disk space", math.floor(dfree / 1024) .. "K free" .. (dn > 0 and (" (" .. dn .. " disk" .. (dn == 1 and "" or "s") .. ")") or ""), fs.getFreeSpace("/") < 120000 and theme.warn or nil)
-  item("layout", "Layout", cfg.layout == "classic" and "Classic" or "Windows")
+  local isPhone = cfg.layout == "phone" or (cfg.layout == nil and pocket ~= nil)
+  item("layout", "Layout", cfg.layout == "classic" and "Classic" or (isPhone and "Phone" or "Windows"))
   item("label", "Computer name", os.getComputerLabel() or "(none)")
   item("user", "Username", cfg.user or "-")
   item("password", "Password", hollow.hasPassword() and "Change" or "Not set")
@@ -3595,9 +3604,10 @@ local function act(id)
     local i = ui.choose("Colours", opts)
     if i then hollow.setScheme(theme.schemes[i].id) end
   elseif id == "layout" then
-    local i = ui.choose("Layout", { "Windows: taskbar and Start menu at the bottom", "Classic: Hollow bar at the top" })
+    local i = ui.choose("Layout", { "Windows: taskbar and Start menu at the bottom", "Classic: Hollow bar at the top",
+      "Phone: status bar, home screen and back/home/recent buttons" })
     if i then
-      cfg.layout = (i == 2) and "classic" or nil
+      cfg.layout = ({ "windows", "classic", "phone" })[i]
       hollow.saveConfig()
       os.queueEvent("hollow_layout")
     end
@@ -4459,6 +4469,20 @@ end
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.12.0",
+    summary = "The Map shows the land from above, like a minimap, and HollowOS Pocket now looks and works like a phone.",
+    added = {
+      { "Map terrain", "When your HollowOS computers have an Advanced Peripherals Geo Scanner, the pocket's Map fills in the ground around it: grass, water, sand, trees, stone, snow and buildings, in colour, under the players and waypoints. It scans every 20 seconds and keeps up to 400 chunks." },
+      { "Shared terrain", "Every HollowOS computer shares what it has scanned over rednet, so maps on other computers and pockets show it too. A turtle with a scanner and GPS maps the ground as it travels." },
+      { "Land button", "The Map's Land button turns the terrain on and off. The Map monitor board shows it too." },
+      { "Phone layout", "Pocket computers now look and work like a phone (it's the new default; Settings > Layout switches back): a status bar on top (tap it for the notification shade with quick settings and the latest alerts), a home screen with a search bar, pages of app icons and a dock, and back, home and recent-apps buttons at the bottom. Back closes the app you're in." },
+    },
+    changed = {
+      { "Pop-ups on phones", "In the Phone layout, pop-ups come down from the top as a banner." },
+    },
+    removed = {},
+  },
+  {
     version = "1.11.0",
     summary = "Start searches everything, a new Calendar app with reminders, a richer lock screen, and two more games in the App Store.",
     added = {
@@ -5185,8 +5209,32 @@ function M.draw(ui, theme, x0, y0, w, h, view, markers)
     local wz = top + row * s * ROW
     if math.floor(wz / step) ~= math.floor((wz + s * ROW) / step) then rows[#rows + 1] = row end
   end
+  -- the ground, where it's been scanned (view.terrain = lib/terrain.lua's table)
+  local ground = {}
+  local T = view.terrain
+  if T and T.count > 0 then
+    local bgHex = colors.toBlit(theme.bg)
+    for row = 0, h - 1 do
+      local wz = top + (row + 0.5) * s * ROW
+      local line, any = {}, false
+      ground[row] = {}
+      for col = 0, w - 1 do
+        local c = T.at(view.dim, left + (col + 0.5) * s, wz)
+        line[col + 1] = c or bgHex
+        if c then any = true; ground[row][col] = c end
+      end
+      if any then
+        local bg = table.concat(line)
+        term.setCursorPos(x0, y0 + row)
+        term.blit(string.rep(" ", w), string.rep(colors.toBlit(theme.text), w), bg)
+      end
+    end
+  end
   for _, row in ipairs(rows) do
-    for _, col in ipairs(cols) do ui.text(x0 + col, y0 + row, "+", theme.panel, theme.bg) end
+    for _, col in ipairs(cols) do
+      local c = ground[row] and ground[row][col]
+      if not c then ui.text(x0 + col, y0 + row, "+", theme.panel, theme.bg) end
+    end
   end
 
   -- markers: waypoints first, then computers, players, me on top
@@ -6362,6 +6410,198 @@ end
 
 return sha256
 ]] },
+  { path = "hollow/lib/terrain.lua", data = [[
+-- HollowOS terrain: what the ground looks like from above, for the Map. Filled in by Advanced
+-- Peripherals Geo Scanners (on this computer, on other HollowOS computers, and on turtles), one
+-- 16x16 chunk at a time, and shared over rednet. Each chunk is 256 blit colours, row by row
+-- (z, then x); a space is a column nobody has scanned yet.
+-- Use: local terrain = dofile("/hollow/lib/terrain.lua")(hollow)
+return function(hollow)
+if hollow.terrain then return hollow.terrain end
+
+local T = { chunks = {}, dirty = false, count = 0 }
+hollow.terrain = T
+local FILE = "/hollow/data/terrain.db"
+local MAX_CHUNKS = 400 -- about 110K on disk at most
+
+-- Block -> colour (blit). Only colours HollowOS's themes leave alone are used for the land, so a
+-- map looks the same in every colour scheme.
+local RULES = {
+  { "lava", "1" }, { "water", "9" }, { "kelp", "9" }, { "seagrass", "9" }, { "bubble_column", "9" },
+  { "blue_ice", "3" }, { "packed_ice", "3" }, { "ice", "3" },
+  { "powder_snow", "0" }, { "snow", "0" },
+  { "red_sand", "1" }, { "terracotta", "1" }, { "sandstone", "4" }, { "sand", "4" }, { "end_stone", "4" },
+  { "leaves", "d" }, { "vine", "d" }, { "cactus", "d" }, { "lily_pad", "d" },
+  { "grass_block", "5" }, { "moss", "5" }, { "mycelium", "a" }, { "grass", "5" }, { "fern", "5" }, { "flower", "5" },
+  { "farmland", "c" }, { "podzol", "c" }, { "dirt", "c" }, { "mud", "c" }, { "rooted", "c" },
+  { "log", "c" }, { "wood", "c" }, { "planks", "c" }, { "stripped", "c" }, { "crop", "5" }, { "wheat", "4" },
+  { "netherrack", "e" }, { "nether_wart", "e" }, { "crimson", "e" }, { "warped", "9" }, { "magma", "1" },
+  { "soul", "c" }, { "basalt", "7" }, { "blackstone", "7" }, { "obsidian", "7" }, { "deepslate", "7" },
+  { "clay", "8" }, { "gravel", "8" }, { "stone", "8" }, { "andesite", "8" }, { "diorite", "8" },
+  { "granite", "8" }, { "cobble", "8" }, { "tuff", "8" }, { "calcite", "0" }, { "ore", "8" },
+  { "glass", "3" },
+}
+local DYES = { white = "0", orange = "1", magenta = "2", light_blue = "3", yellow = "4", lime = "5", pink = "6",
+  gray = "7", light_gray = "8", cyan = "9", purple = "a", blue = "b", brown = "c", green = "d", red = "e", black = "f" }
+local DYE_ORDER = { "light_gray", "light_blue", "white", "orange", "magenta", "yellow", "lime", "pink", "gray",
+  "cyan", "purple", "blue", "brown", "green", "red", "black" }
+local SKIP = { ["minecraft:air"] = true, ["minecraft:cave_air"] = true, ["minecraft:void_air"] = true,
+  ["minecraft:light"] = true, ["minecraft:barrier"] = true, ["minecraft:structure_void"] = true }
+
+local cache = {}
+function T.colourOf(name)
+  if cache[name] then return cache[name] end
+  local n = name:lower():gsub("^[^:]+:", "")
+  local out = nil
+  -- dyed blocks (wool, concrete, terracotta, glass...) take their dye's colour
+  for _, dye in ipairs(DYE_ORDER) do
+    if n:sub(1, #dye + 1) == dye .. "_" then out = DYES[dye]; break end
+  end
+  if not out then
+    for _, r in ipairs(RULES) do
+      if r[2] and n:find(r[1], 1, true) then out = r[2]; break end
+    end
+  end
+  out = out or "7" -- anything else: built things, mostly
+  cache[name] = out
+  return out
+end
+
+local function key(dim, cx, cz) return (dim or "minecraft:overworld") .. "|" .. cx .. "," .. cz end
+local BLANK = string.rep(" ", 256)
+
+function T.load()
+  local f = fs.open(FILE, "r")
+  if not f then return end
+  local t = textutils.unserialize(f.readAll() or "")
+  f.close()
+  if type(t) == "table" then
+    T.chunks = t
+    T.count = 0
+    for _ in pairs(t) do T.count = T.count + 1 end
+  end
+end
+
+function T.save()
+  if not T.dirty then return end
+  T.dirty = false
+  local data = textutils.serialize(T.chunks, { compact = true })
+  if fs.getFreeSpace("/hollow/data") < #data + 50000 and not fs.exists(FILE) then return end
+  local f = fs.open(FILE, "w")
+  if f then f.write(data); f.close() end
+end
+
+-- Keep the store small: drop the chunks farthest from (x, z)
+local function trim(dim, x, z)
+  if T.count <= MAX_CHUNKS then return end
+  local list = {}
+  for k in pairs(T.chunks) do
+    local d, cx, cz = k:match("^(.-)|(%-?%d+),(%-?%d+)$")
+    local dist = (d == dim) and ((tonumber(cx) * 16 - x) ^ 2 + (tonumber(cz) * 16 - z) ^ 2) or math.huge
+    list[#list + 1] = { k = k, d = dist }
+  end
+  table.sort(list, function(a, b) return a.d > b.d end)
+  for i = 1, T.count - MAX_CHUNKS do T.chunks[list[i].k] = nil end
+  T.count = MAX_CHUNKS
+end
+
+-- The colour at world x, z (nil when unknown)
+function T.at(dim, x, z)
+  x, z = math.floor(x), math.floor(z)
+  local cx, cz = math.floor(x / 16), math.floor(z / 16)
+  local c = T.chunks[key(dim, cx, cz)]
+  if not c then return nil end
+  local i = (z - cz * 16) * 16 + (x - cx * 16) + 1
+  local ch = c:sub(i, i)
+  if ch == " " then return nil end
+  return ch
+end
+
+-- Put columns in: cols = { [x .. "," .. z] = blit colour } in world coordinates.
+-- Returns the keys of the chunks that changed, for sharing.
+function T.put(dim, cols)
+  local byChunk = {}
+  for k, col in pairs(cols) do
+    local x, z = k:match("^(%-?%d+),(%-?%d+)$")
+    x, z = tonumber(x), tonumber(z)
+    local cx, cz = math.floor(x / 16), math.floor(z / 16)
+    local ck = key(dim, cx, cz)
+    byChunk[ck] = byChunk[ck] or {}
+    byChunk[ck][(z - cz * 16) * 16 + (x - cx * 16) + 1] = col
+  end
+  local changed = {}
+  local lx, lz = 0, 0
+  for ck, set in pairs(byChunk) do
+    local old = T.chunks[ck]
+    if not old then T.count = T.count + 1 end
+    local t = {}
+    local src = old or BLANK
+    for i = 1, 256 do t[i] = set[i] or src:sub(i, i) end
+    local new = table.concat(t)
+    if new ~= old then T.chunks[ck] = new; changed[#changed + 1] = ck; T.dirty = true end
+    local _, cx, cz = ck:match("^(.-)|(%-?%d+),(%-?%d+)$")
+    lx, lz = tonumber(cx) * 16, tonumber(cz) * 16
+  end
+  trim(dim, lx, lz)
+  if #changed > 0 then os.queueEvent("hollow_map") end
+  return changed
+end
+
+-- A Geo Scanner's scan(radius) result, taken at world position (ox, oy, oz): the highest solid
+-- block in each column becomes that column's colour.
+function T.fromScan(dim, ox, oy, oz, blocks)
+  local top = {}
+  for _, b in ipairs(blocks or {}) do
+    if type(b) == "table" and b.name and not SKIP[b.name] then
+      local k = (ox + b.x) .. "," .. (oz + b.z)
+      local t = top[k]
+      if not t or b.y > t.y then top[k] = { y = b.y, name = b.name } end
+    end
+  end
+  local cols = {}
+  for k, t in pairs(top) do cols[k] = T.colourOf(t.name) end
+  return T.put(dim, cols)
+end
+
+-- Chunks by key, for sending to other computers
+function T.pack(keys)
+  local out = {}
+  for _, k in ipairs(keys) do out[k] = T.chunks[k] end
+  return out
+end
+
+-- Chunks from another computer: known columns overwrite, unknown ones keep ours
+function T.merge(packed)
+  local any = false
+  for k, s in pairs(packed or {}) do
+    if type(k) == "string" and type(s) == "string" and #s == 256 then
+      local old = T.chunks[k]
+      local new = s
+      if old then
+        local t = {}
+        for i = 1, 256 do
+          local c = s:sub(i, i)
+          t[i] = (c == " ") and old:sub(i, i) or c
+        end
+        new = table.concat(t)
+      else T.count = T.count + 1 end
+      if new ~= old then T.chunks[k] = new; any = true; T.dirty = true end
+    end
+  end
+  if any then os.queueEvent("hollow_map") end
+  return any
+end
+
+function T.clear()
+  T.chunks, T.count, T.dirty = {}, 0, true
+  T.save()
+  os.queueEvent("hollow_map")
+end
+
+T.load()
+return T
+end
+]] },
   { path = "hollow/lib/theme.lua", data = [[
 -- HollowOS theme: the Darkmoon Hollow palette.
 -- CC: Tweaked lets us remap all 16 terminal colours to any RGB value, so the
@@ -6993,15 +7233,54 @@ return function(env)
   -- Drawing ------------------------------------------------------------------
 
   -- Layout: "windows" (taskbar at the bottom, Start menu) or "classic" (bar at the top)
-  local function isWin() return hollow.config.layout ~= "classic" end
-  local function BY() return isWin() and H or 1 end        -- the bar's row
-  local function APPY() return isWin() and 1 or 2 end      -- the top row of an app
+  -- "phone" (status bar on top, navigation bar at the bottom): the default on pocket computers
+  local function isPhone()
+    local l = hollow.config.layout
+    return l == "phone" or (l == nil and pocket ~= nil)
+  end
+  local function isWin() return hollow.config.layout ~= "classic" and not isPhone() end
+  local function BY() return isWin() and H or 1 end        -- the bar's row (the status bar on a phone)
+  local function APPY() return (isWin() and not isPhone()) and 1 or 2 end -- the top row of an app
+  local function APPH() return isPhone() and H - 2 or H - 1 end           -- an app's height
   local function TOP() return isWin() and 1 or 2 end       -- desktop area: TOP()..BOTTOM()
-  local function BOTTOM() return isWin() and H - 1 or H end
+  local function BOTTOM() return (isWin() or isPhone()) and H - 1 or H end
+  local navBtns = {}
   local toastRect = nil
+
+  -- Phone: a status bar on top (time, alerts; tap for the notification shade) and a navigation
+  -- bar at the bottom: back (close this app), home, and recent apps
+  local function drawPhoneBars()
+    local prev = term.redirect(native)
+    ui.fill(1, 1, W, 1, theme.bar)
+    local t = textutils.formatTime(os.time(), false)
+    local open = menu and menu.quick
+    ui.text(2, 1, t, theme.text, open and theme.panel or theme.bar)
+    clockBtn = { x = 1, y = 1, w = W, h = 1 }
+    local right = ""
+    local unread = hollow.notices.unread
+    if hollow.config.quiet then right = right .. "z " end
+    if hollow.security and hollow.security.locked then right = right .. "LOCK " end
+    if hollow.net and (hollow.net.unread or 0) > 0 then right = right .. "@" .. hollow.net.unread .. " " end
+    if unread > 0 then right = right .. "\4" .. (unread > 99 and "99+" or tostring(unread)) end
+    if #right > 0 then ui.text(W - #right, 1, right, unread > 0 and colors.yellow or theme.dim, theme.bar) end
+    -- navigation bar
+    ui.fill(1, H, W, 1, theme.bar)
+    local third = math.floor(W / 3)
+    local function nb(id, label, x, w)
+      local active = (id == "recent" and menu and menu.recents)
+      ui.text(x + math.floor((w - #label) / 2), H, label, active and theme.moon or theme.text, theme.bar)
+      navBtns[id] = { x = x, y = H, w = w, h = 1 }
+    end
+    navBtns = {}
+    nb("back", "<", 1, third)
+    nb("home", "O", 1 + third, W - 2 * third)
+    nb("recent", "[]", 1 + W - third, third)
+    term.redirect(prev)
+  end
 
   local function drawBar()
     if locker then return end
+    if isPhone() then drawPhoneBars(); return end
     local by = BY()
     local win = isWin()
     local prev = term.redirect(native)
@@ -7087,12 +7366,13 @@ return function(env)
   -- Windows layout: a pop-up box in the bottom right corner, above the taskbar
   local function drawToast()
     toastRect = nil
-    if not toast or not isWin() or locker then return end
-    local bw = math.min(W - 2, 30)
+    if not toast or not (isWin() or isPhone()) or locker then return end
+    local bw = isPhone() and W or math.min(W - 2, 30)
     local lines = ui.wrap(toast, bw - 2)
     while #lines > 4 do table.remove(lines) end
     local bh = #lines + 2
     local x, y = W - bw, H - bh
+    if isPhone() then x, y, bh = 1, 2, #lines + 1 end
     local prev = term.redirect(native)
     ui.fill(x, y, bw, bh, theme.panel)
     ui.fill(x, y, bw, 1, theme.accent)
@@ -7180,7 +7460,83 @@ return function(env)
     return out
   end
 
+  -- Phone home screen: a search bar, a grid of 3 icons across (swipe or scroll for more pages),
+  -- page dots, and a dock of favourite apps above the navigation bar
+  local phoneSearch = nil
+  local DOCK = { "base", "messages", "map", "quests" }
+  local function drawPhoneHome()
+    local prev = term.redirect(native)
+    local top, bot = 2, H - 1
+    ui.fill(1, top, W, bot - top + 1, theme.bg)
+    for _, st in ipairs(stars) do
+      if st.y >= top and st.y <= bot - 4 then ui.text(st.x, st.y, st.c, (st.c == "+") and theme.moon or theme.panel, theme.bg) end
+    end
+    desktopTiles, statusChips = {}, {}
+    -- search bar
+    local sw = math.min(W - 2, 22)
+    local sx = math.floor((W - sw) / 2) + 1
+    ui.fill(sx, top + 1, sw, 1, theme.panel)
+    ui.text(sx + 1, top + 1, "\26 Search", theme.dim, theme.panel)
+    phoneSearch = { x = sx, y = top + 1, w = sw, h = 1 }
+    -- the dock
+    local visible, byId = desktopApps(), {}
+    for _, a in ipairs(visibleApps()) do byId[a.id] = a end
+    local dock = {}
+    for _, id in ipairs(hollow.config.dock or DOCK) do if byId[id] and #dock < 4 then dock[#dock + 1] = byId[id] end end
+    local inDock = {}
+    for _, a in ipairs(dock) do inDock[a.id] = true end
+    local dockY = bot - 2
+    ui.fill(1, dockY, W, 3, theme.panel)
+    if #dock > 0 then
+      local slot = math.floor(W / #dock)
+      for i, a in ipairs(dock) do
+        local ix = 1 + (i - 1) * slot + math.floor((slot - 4) / 2)
+        ui.fill(ix, dockY + 1, 4, 1, a.bg)
+        ui.text(ix + 1, dockY + 1, a.icon:sub(1, 2), a.fg, a.bg)
+        local nm = ui.trunc(a.name, slot - 1)
+        ui.text(1 + (i - 1) * slot + math.floor((slot - #nm) / 2), dockY + 2, nm, theme.dim, theme.panel)
+        desktopTiles[#desktopTiles + 1] = { x = 1 + (i - 1) * slot, y = dockY, w = slot, h = 3, app = a }
+      end
+    end
+    -- the grid
+    local grid = {}
+    for _, a in ipairs(visible) do if not inDock[a.id] then grid[#grid + 1] = a end end
+    local cols = math.max(2, math.floor(W / 8))
+    local cw = math.floor(W / cols)
+    local gy0 = top + 3
+    -- tiles are 3 rows with a gap between; the page dots sit just above the dock
+    local rowsFit = math.max(1, math.floor((dockY - 1 - gy0 + 1) / 4))
+    local perPage = cols * rowsFit
+    local pages = math.max(1, math.ceil(#grid / perPage))
+    desktopPage = math.max(1, math.min(desktopPage, pages))
+    desktopPages = pages
+    for i = 1, perPage do
+      local a = grid[(desktopPage - 1) * perPage + i]
+      if not a then break end
+      local c, r = (i - 1) % cols, math.floor((i - 1) / cols)
+      local x, y = 1 + c * cw, gy0 + r * 4
+      local ix = x + math.floor((cw - 4) / 2)
+      ui.fill(ix, y, 4, 2, a.bg)
+      ui.text(ix + 1, y, a.icon:sub(1, 2), a.fg, a.bg)
+      local nm = ui.trunc(a.name, cw - 1)
+      ui.text(x + math.floor((cw - #nm) / 2), y + 2, nm, theme.text, theme.bg)
+      desktopTiles[#desktopTiles + 1] = { x = x, y = y, w = cw, h = 3, app = a }
+    end
+    -- page dots
+    desktopNav = nil
+    if pages > 1 then
+      local dots = ""
+      for i = 1, pages do dots = dots .. (i == desktopPage and "\7" or "\183") end
+      local line = "\17 " .. dots .. " \16"
+      local lx = math.floor((W - #line) / 2) + 1
+      ui.text(lx, dockY - 1, line, theme.dim, theme.bg)
+      desktopNav = { prev = { x = lx - 1, y = dockY - 1, w = 3, h = 1 }, next = { x = lx + #line - 2, y = dockY - 1, w = 3, h = 1 } }
+    end
+    term.redirect(prev)
+  end
+
   local function drawDesktop()
+    if isPhone() then drawPhoneHome(); return end
     local apps = desktopApps()
     local prev = term.redirect(native)
     local top, bot = TOP(), BOTTOM()
@@ -7417,7 +7773,7 @@ return function(env)
   function wm.launch(title, fn, ...)
     local p = { pid = nextPid, title = title }
     nextPid = nextPid + 1
-    p.win = window.create(native, 1, APPY(), W, H - 1, false)
+    p.win = window.create(native, 1, APPY(), W, APPH(), false)
     p.win.hollowControls = isWin() -- ui.header draws _ and x on the title bar
     p.win.setBackgroundColor(theme.bg)
     p.win.setTextColor(theme.text)
@@ -7658,10 +8014,25 @@ return function(env)
     wm.redraw()
   end
 
+  -- Phone: recent apps (the right-hand navigation button)
+  local function openRecents()
+    local items = {}
+    local function add(it) it.x, it.y, it.w = 1, 2 + #items, W; items[#items + 1] = it end
+    add({ label = "Recent apps", inert = true, color = theme.moon })
+    if #procs == 0 then add({ label = "Nothing open", inert = true, color = theme.dim }) end
+    for i = #procs, 1, -1 do
+      local p = procs[i]
+      add({ label = (p == focused and "\16 " or "  ") .. p.title, action = "r_focus", proc = p })
+    end
+    if #procs > 0 then add({ sep = true }); add({ label = "Close all", action = "r_closeall", color = theme.err }) end
+    menu = { items = items, x = 1, y = 2, w = W, h = #items, recents = true, quick = false, tile = true }
+    wm.redraw()
+  end
+
   -- the quick panel, from the clock
   local function openQuick()
     local cfg = hollow.config
-    local pw = math.min(W, 24)
+    local pw = isPhone() and W or math.min(W, 24)
     local x = W - pw + 1
     local items = {}
     local function add(it) it.x, it.y, it.w = x, 2 + #items, pw; items[#items + 1] = it end
@@ -7680,6 +8051,17 @@ return function(env)
     add({ label = "Lock", action = "lock" })
     add({ label = "Restart", action = "reboot", color = theme.warn })
     add({ label = "Shut down", action = "shutdown", color = theme.err })
+    -- Phone: the shade also lists the latest alerts
+    if isPhone() then
+      local list = hollow.notices.list or {}
+      if #list > 0 then
+        add({ sep = true })
+        for i = 1, math.min(4, #list) do
+          local n = list[i]
+          add({ label = ui.trunc(tostring(n.text or n.msg or n), W - 4), action = "q_alerts", color = theme.dim })
+        end
+      end
+    end
     local my = 2
     if isWin() then
       my = H - #items
@@ -7783,7 +8165,7 @@ return function(env)
       { label = "Wallpaper: " .. wpName, action = "d_wallpaper" },
       { label = "Picture wallpaper...", action = "d_picture" },
       { label = "Colours: " .. scName, action = "d_scheme" },
-      { label = "Layout: " .. (isWin() and "Windows" or "Classic"), action = "d_layout" },
+      { label = "Layout: " .. (isPhone() and "Phone" or (isWin() and "Windows" or "Classic")), action = "d_layout" },
       { label = "Settings", action = "q_settings" } }
     local hidden = 0
     for _ in pairs(deskCfg().hidden) do hidden = hidden + 1 end
@@ -7829,6 +8211,10 @@ return function(env)
       for _, p in ipairs(procs) do if p.title == "Alerts" then focus(p); return end end
       wm.openApp("alerts")
     elseif action == "w_open" then wm.openApp(it.app_)
+    elseif action == "r_focus" and it.proc then focus(it.proc)
+    elseif action == "r_closeall" then
+      for _, p in ipairs(procs) do p.dead = true end
+      reap(); focus(nil)
     elseif action == "s_settings" then wm.openApp("settings")
     elseif action == "s_quests" then wm.openApp("quests")
     elseif action == "s_file" then
@@ -7867,7 +8253,8 @@ return function(env)
       hollow.setScheme(list[nxt].id)
       openDeskMenu(it.x, it.y - 4)
     elseif action == "d_layout" then
-      cfg.layout = isWin() and "classic" or nil; hollow.saveConfig()
+      -- Windows -> Classic -> Phone -> Windows
+      cfg.layout = isPhone() and "windows" or (isWin() and "classic" or "phone"); hollow.saveConfig()
       os.queueEvent("hollow_layout")
     elseif action == "unhide" then
       deskCfg().hidden = {}; hollow.saveConfig(); wm.redraw()
@@ -7939,6 +8326,7 @@ return function(env)
   end
 
   local function desktopClick(x, y, button)
+    if isPhone() and phoneSearch and ui.hit(phoneSearch, x, y) then menuFilter = ""; openMenu(); return end
     for _, c in ipairs(statusChips) do
       if ui.hit(c, x, y) then wm.openApp(c.app); return end
     end
@@ -8004,8 +8392,22 @@ return function(env)
 
       elseif e == "mouse_click" or e == "mouse_up" or e == "mouse_drag" or e == "mouse_scroll" then
         local x, y = ev[3], ev[4]
-        if menu then
+        if menu and not (isPhone() and (y == 1 or y == H)) then
           if e == "mouse_click" then menuClick(x, y) end
+        elseif isPhone() and (y == 1 or y == H) then
+          if e == "mouse_click" then
+            if y == 1 then
+              if toast then toast, toastTimer = nil, nil end
+              if menu and menu.quick then closeMenu() else menu = nil; openQuick() end
+            elseif ui.hit(navBtns.back or {}, x, y) then
+              -- back: close what's open, or the app you're in (and go to the one before)
+              if menu then closeMenu()
+              elseif focused then focused.dead = true; reap() end
+            elseif ui.hit(navBtns.home or {}, x, y) then menu = nil; focus(nil)
+            elseif ui.hit(navBtns.recent or {}, x, y) then
+              if menu and menu.recents then closeMenu() else menu = nil; openRecents() end
+            end
+          end
         elseif toast and toastRect and e == "mouse_click" and ui.hit(toastRect, x, y) then
           -- a click on the pop-up closes it; anywhere but its x opens Alerts
           local closeX = x >= toastRect.x + toastRect.w - 3 and y == toastRect.y
@@ -8072,7 +8474,7 @@ return function(env)
 
       elseif e == "timer" and ev[2] == toastTimer then
         toast, toastTimer, toastRect = nil, nil, nil
-        if isWin() then wm.redraw() else drawBar() end
+        if isWin() or isPhone() then wm.redraw() else drawBar() end
         restoreCursor()
 
       elseif e == "hollow_wallpaper" then
@@ -8094,7 +8496,7 @@ return function(env)
       elseif e == "hollow_layout" then
         -- Settings changed the layout: move every app window and draw it all again
         for _, p in ipairs(procs) do
-          p.win.reposition(1, APPY(), W, H - 1)
+          p.win.reposition(1, APPY(), W, APPH())
           p.win.hollowControls = isWin()
           resume(p, { "term_resize", n = 1 })
         end
@@ -8109,7 +8511,7 @@ return function(env)
       end
 
       reap()
-      if toast and isWin() and not menu then drawToast() end
+      if toast and (isWin() or isPhone()) and not menu then drawToast() end
       restoreCursor()
       native.flush()
       if pendingShot and not menu then pendingShot = false; screenshot() end
@@ -8368,11 +8770,63 @@ local function beacon()
     x = map.me.x, y = map.me.y, z = map.me.z, dim = mc.dim, pocket = pocket ~= nil }, PROTOCOL)
 end
 
+-- Terrain: an Advanced Peripherals Geo Scanner on this computer (or turtle) fills in the ground
+-- around it for the Map, and every HollowOS computer shares what it has.
+local terrain = dofile(hollow.root .. "/lib/terrain.lua")(hollow)
+local SCAN_EVERY = 20
+mc.terrain = (mc.terrain ~= false)
+
+local function scanner()
+  for _, n in ipairs(peripheral.getNames()) do
+    local t = peripheral.getType(n)
+    if t == "geoScanner" or t == "geo_scanner" then return peripheral.wrap(n), n end
+  end
+end
+map.scanner = function() return scanner() ~= nil end
+
+local function shareChunks(keys)
+  if #keys == 0 or not openModems() then return end
+  -- in batches, so no single message is huge
+  for i = 1, #keys, 32 do
+    local part = {}
+    for k = i, math.min(#keys, i + 31) do part[#part + 1] = keys[k] end
+    rednet.broadcast({ type = "terrain", chunks = terrain.pack(part) }, PROTOCOL)
+  end
+end
+
+local lastScanPos = nil
+local function scan()
+  local sc = scanner()
+  if not sc then return end
+  -- a turtle moves: find where it is now before scanning
+  local x, y, z
+  if turtle then
+    x, y, z = gps.locate(1)
+    if not x then return end
+    x, y, z = math.floor(x), math.floor(y), math.floor(z)
+  elseif map.me then
+    x, y, z = map.me.x, map.me.y, map.me.z
+  else return end
+  -- a computer that hasn't moved only needs to look again now and then (things get built)
+  local here = x .. "," .. y .. "," .. z
+  if lastScanPos == here and math.random(6) > 1 then return end
+  local r = mc.scanRadius or 16
+  local ok, blocks, err = pcall(sc.scan, r)
+  if (not ok or not blocks) and r > 8 then ok, blocks, err = pcall(sc.scan, 8); if ok and blocks then mc.scanRadius = 8 end end
+  if not ok or type(blocks) ~= "table" then map.scanError = tostring(err or blocks); return end
+  map.scanError = nil
+  lastScanPos = here
+  local changed = terrain.fromScan(mc.dim, x, y, z, blocks)
+  shareChunks(changed)
+end
+
 -- Main --------------------------------------------------------------------------------
 -- One timer drives everything and is re-armed after each round: gps.locate waits a couple of
 -- seconds and swallows other events meanwhile, so separate timers could be lost.
 
-local last = { players = -100, gps = -100, beacon = -100 }
+local last = { players = -100, gps = -100, beacon = -100, scan = -100, save = os.clock() }
+-- ask the others for the terrain they know
+if openModems() then rednet.broadcast({ type = "terrain?" }, PROTOCOL) end
 local tick = os.startTimer(0)
 while true do
   local e, a, b, c = os.pullEvent()
@@ -8387,6 +8841,8 @@ while true do
     end
     if now - last.beacon >= BEACON_EVERY then last.beacon = now; beacon() end
     if now - last.gps >= GPS_EVERY then last.gps = now; locate() end
+    if mc.terrain and now - last.scan >= SCAN_EVERY then last.scan = now; pcall(scan) end
+    if now - last.save >= 60 then last.save = now; pcall(terrain.save) end
     tick = os.startTimer(1)
   elseif e == "hollow_map_gps" then
     last.gps = -100
@@ -8395,6 +8851,16 @@ while true do
     map.beacons[a] = { label = tostring(b.label or ("#" .. a)), x = tonumber(b.x), y = tonumber(b.y) or 0,
       z = tonumber(b.z), dim = b.dim and tostring(b.dim) or nil, seen = os.clock(), pocket = b.pocket == true }
     changed()
+  elseif e == "rednet_message" and c == PROTOCOL and type(b) == "table" and b.type == "terrain" and a ~= os.getComputerID() then
+    terrain.merge(b.chunks)
+  elseif e == "rednet_message" and c == PROTOCOL and type(b) == "table" and b.type == "terrain?" and a ~= os.getComputerID() then
+    -- a computer that just started wants the map: send what we have (only if we scan ourselves,
+    -- so a whole network doesn't answer at once)
+    if scanner() then
+      local keys = {}
+      for k in pairs(terrain.chunks) do keys[#keys + 1] = k end
+      shareChunks(keys)
+    end
   elseif e == "playerJoin" or e == "playerLeave" or e == "playerChangedDimension"
       or e == "peripheral" or e == "peripheral_detach" then
     last.players = -100
@@ -8538,7 +9004,8 @@ local function onMessage(id, m)
       sleep(2)
       os.reboot()
     elseif m.cmd == "style" and type(m.args) == "table" then
-      if m.args.layout then cfg.layout = (m.args.layout == "classic") and "classic" or nil; hollow.saveConfig(); os.queueEvent("hollow_layout") end
+      -- (a pocket keeps its phone layout)
+      if m.args.layout and not pocket then cfg.layout = (m.args.layout == "classic") and "classic" or nil; hollow.saveConfig(); os.queueEvent("hollow_layout") end
       if m.args.accent then hollow.setAccent(m.args.accent) end
       if m.args.scheme then hollow.setScheme(m.args.scheme) end
     end

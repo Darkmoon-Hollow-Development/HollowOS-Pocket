@@ -65,15 +65,54 @@ return function(env)
   -- Drawing ------------------------------------------------------------------
 
   -- Layout: "windows" (taskbar at the bottom, Start menu) or "classic" (bar at the top)
-  local function isWin() return hollow.config.layout ~= "classic" end
-  local function BY() return isWin() and H or 1 end        -- the bar's row
-  local function APPY() return isWin() and 1 or 2 end      -- the top row of an app
+  -- "phone" (status bar on top, navigation bar at the bottom): the default on pocket computers
+  local function isPhone()
+    local l = hollow.config.layout
+    return l == "phone" or (l == nil and pocket ~= nil)
+  end
+  local function isWin() return hollow.config.layout ~= "classic" and not isPhone() end
+  local function BY() return isWin() and H or 1 end        -- the bar's row (the status bar on a phone)
+  local function APPY() return (isWin() and not isPhone()) and 1 or 2 end -- the top row of an app
+  local function APPH() return isPhone() and H - 2 or H - 1 end           -- an app's height
   local function TOP() return isWin() and 1 or 2 end       -- desktop area: TOP()..BOTTOM()
-  local function BOTTOM() return isWin() and H - 1 or H end
+  local function BOTTOM() return (isWin() or isPhone()) and H - 1 or H end
+  local navBtns = {}
   local toastRect = nil
+
+  -- Phone: a status bar on top (time, alerts; tap for the notification shade) and a navigation
+  -- bar at the bottom: back (close this app), home, and recent apps
+  local function drawPhoneBars()
+    local prev = term.redirect(native)
+    ui.fill(1, 1, W, 1, theme.bar)
+    local t = textutils.formatTime(os.time(), false)
+    local open = menu and menu.quick
+    ui.text(2, 1, t, theme.text, open and theme.panel or theme.bar)
+    clockBtn = { x = 1, y = 1, w = W, h = 1 }
+    local right = ""
+    local unread = hollow.notices.unread
+    if hollow.config.quiet then right = right .. "z " end
+    if hollow.security and hollow.security.locked then right = right .. "LOCK " end
+    if hollow.net and (hollow.net.unread or 0) > 0 then right = right .. "@" .. hollow.net.unread .. " " end
+    if unread > 0 then right = right .. "\4" .. (unread > 99 and "99+" or tostring(unread)) end
+    if #right > 0 then ui.text(W - #right, 1, right, unread > 0 and colors.yellow or theme.dim, theme.bar) end
+    -- navigation bar
+    ui.fill(1, H, W, 1, theme.bar)
+    local third = math.floor(W / 3)
+    local function nb(id, label, x, w)
+      local active = (id == "recent" and menu and menu.recents)
+      ui.text(x + math.floor((w - #label) / 2), H, label, active and theme.moon or theme.text, theme.bar)
+      navBtns[id] = { x = x, y = H, w = w, h = 1 }
+    end
+    navBtns = {}
+    nb("back", "<", 1, third)
+    nb("home", "O", 1 + third, W - 2 * third)
+    nb("recent", "[]", 1 + W - third, third)
+    term.redirect(prev)
+  end
 
   local function drawBar()
     if locker then return end
+    if isPhone() then drawPhoneBars(); return end
     local by = BY()
     local win = isWin()
     local prev = term.redirect(native)
@@ -159,12 +198,13 @@ return function(env)
   -- Windows layout: a pop-up box in the bottom right corner, above the taskbar
   local function drawToast()
     toastRect = nil
-    if not toast or not isWin() or locker then return end
-    local bw = math.min(W - 2, 30)
+    if not toast or not (isWin() or isPhone()) or locker then return end
+    local bw = isPhone() and W or math.min(W - 2, 30)
     local lines = ui.wrap(toast, bw - 2)
     while #lines > 4 do table.remove(lines) end
     local bh = #lines + 2
     local x, y = W - bw, H - bh
+    if isPhone() then x, y, bh = 1, 2, #lines + 1 end
     local prev = term.redirect(native)
     ui.fill(x, y, bw, bh, theme.panel)
     ui.fill(x, y, bw, 1, theme.accent)
@@ -252,7 +292,83 @@ return function(env)
     return out
   end
 
+  -- Phone home screen: a search bar, a grid of 3 icons across (swipe or scroll for more pages),
+  -- page dots, and a dock of favourite apps above the navigation bar
+  local phoneSearch = nil
+  local DOCK = { "base", "messages", "map", "quests" }
+  local function drawPhoneHome()
+    local prev = term.redirect(native)
+    local top, bot = 2, H - 1
+    ui.fill(1, top, W, bot - top + 1, theme.bg)
+    for _, st in ipairs(stars) do
+      if st.y >= top and st.y <= bot - 4 then ui.text(st.x, st.y, st.c, (st.c == "+") and theme.moon or theme.panel, theme.bg) end
+    end
+    desktopTiles, statusChips = {}, {}
+    -- search bar
+    local sw = math.min(W - 2, 22)
+    local sx = math.floor((W - sw) / 2) + 1
+    ui.fill(sx, top + 1, sw, 1, theme.panel)
+    ui.text(sx + 1, top + 1, "\26 Search", theme.dim, theme.panel)
+    phoneSearch = { x = sx, y = top + 1, w = sw, h = 1 }
+    -- the dock
+    local visible, byId = desktopApps(), {}
+    for _, a in ipairs(visibleApps()) do byId[a.id] = a end
+    local dock = {}
+    for _, id in ipairs(hollow.config.dock or DOCK) do if byId[id] and #dock < 4 then dock[#dock + 1] = byId[id] end end
+    local inDock = {}
+    for _, a in ipairs(dock) do inDock[a.id] = true end
+    local dockY = bot - 2
+    ui.fill(1, dockY, W, 3, theme.panel)
+    if #dock > 0 then
+      local slot = math.floor(W / #dock)
+      for i, a in ipairs(dock) do
+        local ix = 1 + (i - 1) * slot + math.floor((slot - 4) / 2)
+        ui.fill(ix, dockY + 1, 4, 1, a.bg)
+        ui.text(ix + 1, dockY + 1, a.icon:sub(1, 2), a.fg, a.bg)
+        local nm = ui.trunc(a.name, slot - 1)
+        ui.text(1 + (i - 1) * slot + math.floor((slot - #nm) / 2), dockY + 2, nm, theme.dim, theme.panel)
+        desktopTiles[#desktopTiles + 1] = { x = 1 + (i - 1) * slot, y = dockY, w = slot, h = 3, app = a }
+      end
+    end
+    -- the grid
+    local grid = {}
+    for _, a in ipairs(visible) do if not inDock[a.id] then grid[#grid + 1] = a end end
+    local cols = math.max(2, math.floor(W / 8))
+    local cw = math.floor(W / cols)
+    local gy0 = top + 3
+    -- tiles are 3 rows with a gap between; the page dots sit just above the dock
+    local rowsFit = math.max(1, math.floor((dockY - 1 - gy0 + 1) / 4))
+    local perPage = cols * rowsFit
+    local pages = math.max(1, math.ceil(#grid / perPage))
+    desktopPage = math.max(1, math.min(desktopPage, pages))
+    desktopPages = pages
+    for i = 1, perPage do
+      local a = grid[(desktopPage - 1) * perPage + i]
+      if not a then break end
+      local c, r = (i - 1) % cols, math.floor((i - 1) / cols)
+      local x, y = 1 + c * cw, gy0 + r * 4
+      local ix = x + math.floor((cw - 4) / 2)
+      ui.fill(ix, y, 4, 2, a.bg)
+      ui.text(ix + 1, y, a.icon:sub(1, 2), a.fg, a.bg)
+      local nm = ui.trunc(a.name, cw - 1)
+      ui.text(x + math.floor((cw - #nm) / 2), y + 2, nm, theme.text, theme.bg)
+      desktopTiles[#desktopTiles + 1] = { x = x, y = y, w = cw, h = 3, app = a }
+    end
+    -- page dots
+    desktopNav = nil
+    if pages > 1 then
+      local dots = ""
+      for i = 1, pages do dots = dots .. (i == desktopPage and "\7" or "\183") end
+      local line = "\17 " .. dots .. " \16"
+      local lx = math.floor((W - #line) / 2) + 1
+      ui.text(lx, dockY - 1, line, theme.dim, theme.bg)
+      desktopNav = { prev = { x = lx - 1, y = dockY - 1, w = 3, h = 1 }, next = { x = lx + #line - 2, y = dockY - 1, w = 3, h = 1 } }
+    end
+    term.redirect(prev)
+  end
+
   local function drawDesktop()
+    if isPhone() then drawPhoneHome(); return end
     local apps = desktopApps()
     local prev = term.redirect(native)
     local top, bot = TOP(), BOTTOM()
@@ -489,7 +605,7 @@ return function(env)
   function wm.launch(title, fn, ...)
     local p = { pid = nextPid, title = title }
     nextPid = nextPid + 1
-    p.win = window.create(native, 1, APPY(), W, H - 1, false)
+    p.win = window.create(native, 1, APPY(), W, APPH(), false)
     p.win.hollowControls = isWin() -- ui.header draws _ and x on the title bar
     p.win.setBackgroundColor(theme.bg)
     p.win.setTextColor(theme.text)
@@ -730,10 +846,25 @@ return function(env)
     wm.redraw()
   end
 
+  -- Phone: recent apps (the right-hand navigation button)
+  local function openRecents()
+    local items = {}
+    local function add(it) it.x, it.y, it.w = 1, 2 + #items, W; items[#items + 1] = it end
+    add({ label = "Recent apps", inert = true, color = theme.moon })
+    if #procs == 0 then add({ label = "Nothing open", inert = true, color = theme.dim }) end
+    for i = #procs, 1, -1 do
+      local p = procs[i]
+      add({ label = (p == focused and "\16 " or "  ") .. p.title, action = "r_focus", proc = p })
+    end
+    if #procs > 0 then add({ sep = true }); add({ label = "Close all", action = "r_closeall", color = theme.err }) end
+    menu = { items = items, x = 1, y = 2, w = W, h = #items, recents = true, quick = false, tile = true }
+    wm.redraw()
+  end
+
   -- the quick panel, from the clock
   local function openQuick()
     local cfg = hollow.config
-    local pw = math.min(W, 24)
+    local pw = isPhone() and W or math.min(W, 24)
     local x = W - pw + 1
     local items = {}
     local function add(it) it.x, it.y, it.w = x, 2 + #items, pw; items[#items + 1] = it end
@@ -752,6 +883,17 @@ return function(env)
     add({ label = "Lock", action = "lock" })
     add({ label = "Restart", action = "reboot", color = theme.warn })
     add({ label = "Shut down", action = "shutdown", color = theme.err })
+    -- Phone: the shade also lists the latest alerts
+    if isPhone() then
+      local list = hollow.notices.list or {}
+      if #list > 0 then
+        add({ sep = true })
+        for i = 1, math.min(4, #list) do
+          local n = list[i]
+          add({ label = ui.trunc(tostring(n.text or n.msg or n), W - 4), action = "q_alerts", color = theme.dim })
+        end
+      end
+    end
     local my = 2
     if isWin() then
       my = H - #items
@@ -855,7 +997,7 @@ return function(env)
       { label = "Wallpaper: " .. wpName, action = "d_wallpaper" },
       { label = "Picture wallpaper...", action = "d_picture" },
       { label = "Colours: " .. scName, action = "d_scheme" },
-      { label = "Layout: " .. (isWin() and "Windows" or "Classic"), action = "d_layout" },
+      { label = "Layout: " .. (isPhone() and "Phone" or (isWin() and "Windows" or "Classic")), action = "d_layout" },
       { label = "Settings", action = "q_settings" } }
     local hidden = 0
     for _ in pairs(deskCfg().hidden) do hidden = hidden + 1 end
@@ -901,6 +1043,10 @@ return function(env)
       for _, p in ipairs(procs) do if p.title == "Alerts" then focus(p); return end end
       wm.openApp("alerts")
     elseif action == "w_open" then wm.openApp(it.app_)
+    elseif action == "r_focus" and it.proc then focus(it.proc)
+    elseif action == "r_closeall" then
+      for _, p in ipairs(procs) do p.dead = true end
+      reap(); focus(nil)
     elseif action == "s_settings" then wm.openApp("settings")
     elseif action == "s_quests" then wm.openApp("quests")
     elseif action == "s_file" then
@@ -939,7 +1085,8 @@ return function(env)
       hollow.setScheme(list[nxt].id)
       openDeskMenu(it.x, it.y - 4)
     elseif action == "d_layout" then
-      cfg.layout = isWin() and "classic" or nil; hollow.saveConfig()
+      -- Windows -> Classic -> Phone -> Windows
+      cfg.layout = isPhone() and "windows" or (isWin() and "classic" or "phone"); hollow.saveConfig()
       os.queueEvent("hollow_layout")
     elseif action == "unhide" then
       deskCfg().hidden = {}; hollow.saveConfig(); wm.redraw()
@@ -1011,6 +1158,7 @@ return function(env)
   end
 
   local function desktopClick(x, y, button)
+    if isPhone() and phoneSearch and ui.hit(phoneSearch, x, y) then menuFilter = ""; openMenu(); return end
     for _, c in ipairs(statusChips) do
       if ui.hit(c, x, y) then wm.openApp(c.app); return end
     end
@@ -1076,8 +1224,22 @@ return function(env)
 
       elseif e == "mouse_click" or e == "mouse_up" or e == "mouse_drag" or e == "mouse_scroll" then
         local x, y = ev[3], ev[4]
-        if menu then
+        if menu and not (isPhone() and (y == 1 or y == H)) then
           if e == "mouse_click" then menuClick(x, y) end
+        elseif isPhone() and (y == 1 or y == H) then
+          if e == "mouse_click" then
+            if y == 1 then
+              if toast then toast, toastTimer = nil, nil end
+              if menu and menu.quick then closeMenu() else menu = nil; openQuick() end
+            elseif ui.hit(navBtns.back or {}, x, y) then
+              -- back: close what's open, or the app you're in (and go to the one before)
+              if menu then closeMenu()
+              elseif focused then focused.dead = true; reap() end
+            elseif ui.hit(navBtns.home or {}, x, y) then menu = nil; focus(nil)
+            elseif ui.hit(navBtns.recent or {}, x, y) then
+              if menu and menu.recents then closeMenu() else menu = nil; openRecents() end
+            end
+          end
         elseif toast and toastRect and e == "mouse_click" and ui.hit(toastRect, x, y) then
           -- a click on the pop-up closes it; anywhere but its x opens Alerts
           local closeX = x >= toastRect.x + toastRect.w - 3 and y == toastRect.y
@@ -1144,7 +1306,7 @@ return function(env)
 
       elseif e == "timer" and ev[2] == toastTimer then
         toast, toastTimer, toastRect = nil, nil, nil
-        if isWin() then wm.redraw() else drawBar() end
+        if isWin() or isPhone() then wm.redraw() else drawBar() end
         restoreCursor()
 
       elseif e == "hollow_wallpaper" then
@@ -1166,7 +1328,7 @@ return function(env)
       elseif e == "hollow_layout" then
         -- Settings changed the layout: move every app window and draw it all again
         for _, p in ipairs(procs) do
-          p.win.reposition(1, APPY(), W, H - 1)
+          p.win.reposition(1, APPY(), W, APPH())
           p.win.hollowControls = isWin()
           resume(p, { "term_resize", n = 1 })
         end
@@ -1181,7 +1343,7 @@ return function(env)
       end
 
       reap()
-      if toast and isWin() and not menu then drawToast() end
+      if toast and (isWin() or isPhone()) and not menu then drawToast() end
       restoreCursor()
       native.flush()
       if pendingShot and not menu then pendingShot = false; screenshot() end

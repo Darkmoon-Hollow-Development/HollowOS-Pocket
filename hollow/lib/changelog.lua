@@ -1,6 +1,20 @@
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.12.0",
+    summary = "The Map shows the land from above, like a minimap, and HollowOS Pocket now looks and works like a phone.",
+    added = {
+      { "Map terrain", "When your HollowOS computers have an Advanced Peripherals Geo Scanner, the pocket's Map fills in the ground around it: grass, water, sand, trees, stone, snow and buildings, in colour, under the players and waypoints. It scans every 20 seconds and keeps up to 400 chunks." },
+      { "Shared terrain", "Every HollowOS computer shares what it has scanned over rednet, so maps on other computers and pockets show it too. A turtle with a scanner and GPS maps the ground as it travels." },
+      { "Land button", "The Map's Land button turns the terrain on and off. The Map monitor board shows it too." },
+      { "Phone layout", "Pocket computers now look and work like a phone (it's the new default; Settings > Layout switches back): a status bar on top (tap it for the notification shade with quick settings and the latest alerts), a home screen with a search bar, pages of app icons and a dock, and back, home and recent-apps buttons at the bottom. Back closes the app you're in." },
+    },
+    changed = {
+      { "Pop-ups on phones", "In the Phone layout, pop-ups come down from the top as a banner." },
+    },
+    removed = {},
+  },
+  {
     version = "1.11.0",
     summary = "Start searches everything, a new Calendar app with reminders, a richer lock screen, and two more games in the App Store.",
     added = {

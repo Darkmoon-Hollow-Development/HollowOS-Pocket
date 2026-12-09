@@ -145,11 +145,63 @@ local function beacon()
     x = map.me.x, y = map.me.y, z = map.me.z, dim = mc.dim, pocket = pocket ~= nil }, PROTOCOL)
 end
 
+-- Terrain: an Advanced Peripherals Geo Scanner on this computer (or turtle) fills in the ground
+-- around it for the Map, and every HollowOS computer shares what it has.
+local terrain = dofile(hollow.root .. "/lib/terrain.lua")(hollow)
+local SCAN_EVERY = 20
+mc.terrain = (mc.terrain ~= false)
+
+local function scanner()
+  for _, n in ipairs(peripheral.getNames()) do
+    local t = peripheral.getType(n)
+    if t == "geoScanner" or t == "geo_scanner" then return peripheral.wrap(n), n end
+  end
+end
+map.scanner = function() return scanner() ~= nil end
+
+local function shareChunks(keys)
+  if #keys == 0 or not openModems() then return end
+  -- in batches, so no single message is huge
+  for i = 1, #keys, 32 do
+    local part = {}
+    for k = i, math.min(#keys, i + 31) do part[#part + 1] = keys[k] end
+    rednet.broadcast({ type = "terrain", chunks = terrain.pack(part) }, PROTOCOL)
+  end
+end
+
+local lastScanPos = nil
+local function scan()
+  local sc = scanner()
+  if not sc then return end
+  -- a turtle moves: find where it is now before scanning
+  local x, y, z
+  if turtle then
+    x, y, z = gps.locate(1)
+    if not x then return end
+    x, y, z = math.floor(x), math.floor(y), math.floor(z)
+  elseif map.me then
+    x, y, z = map.me.x, map.me.y, map.me.z
+  else return end
+  -- a computer that hasn't moved only needs to look again now and then (things get built)
+  local here = x .. "," .. y .. "," .. z
+  if lastScanPos == here and math.random(6) > 1 then return end
+  local r = mc.scanRadius or 16
+  local ok, blocks, err = pcall(sc.scan, r)
+  if (not ok or not blocks) and r > 8 then ok, blocks, err = pcall(sc.scan, 8); if ok and blocks then mc.scanRadius = 8 end end
+  if not ok or type(blocks) ~= "table" then map.scanError = tostring(err or blocks); return end
+  map.scanError = nil
+  lastScanPos = here
+  local changed = terrain.fromScan(mc.dim, x, y, z, blocks)
+  shareChunks(changed)
+end
+
 -- Main --------------------------------------------------------------------------------
 -- One timer drives everything and is re-armed after each round: gps.locate waits a couple of
 -- seconds and swallows other events meanwhile, so separate timers could be lost.
 
-local last = { players = -100, gps = -100, beacon = -100 }
+local last = { players = -100, gps = -100, beacon = -100, scan = -100, save = os.clock() }
+-- ask the others for the terrain they know
+if openModems() then rednet.broadcast({ type = "terrain?" }, PROTOCOL) end
 local tick = os.startTimer(0)
 while true do
   local e, a, b, c = os.pullEvent()
@@ -164,6 +216,8 @@ while true do
     end
     if now - last.beacon >= BEACON_EVERY then last.beacon = now; beacon() end
     if now - last.gps >= GPS_EVERY then last.gps = now; locate() end
+    if mc.terrain and now - last.scan >= SCAN_EVERY then last.scan = now; pcall(scan) end
+    if now - last.save >= 60 then last.save = now; pcall(terrain.save) end
     tick = os.startTimer(1)
   elseif e == "hollow_map_gps" then
     last.gps = -100
@@ -172,6 +226,16 @@ while true do
     map.beacons[a] = { label = tostring(b.label or ("#" .. a)), x = tonumber(b.x), y = tonumber(b.y) or 0,
       z = tonumber(b.z), dim = b.dim and tostring(b.dim) or nil, seen = os.clock(), pocket = b.pocket == true }
     changed()
+  elseif e == "rednet_message" and c == PROTOCOL and type(b) == "table" and b.type == "terrain" and a ~= os.getComputerID() then
+    terrain.merge(b.chunks)
+  elseif e == "rednet_message" and c == PROTOCOL and type(b) == "table" and b.type == "terrain?" and a ~= os.getComputerID() then
+    -- a computer that just started wants the map: send what we have (only if we scan ourselves,
+    -- so a whole network doesn't answer at once)
+    if scanner() then
+      local keys = {}
+      for k in pairs(terrain.chunks) do keys[#keys + 1] = k end
+      shareChunks(keys)
+    end
   elseif e == "playerJoin" or e == "playerLeave" or e == "playerChangedDimension"
       or e == "peripheral" or e == "peripheral_detach" then
     last.players = -100

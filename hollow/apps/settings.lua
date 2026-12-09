@@ -27,7 +27,8 @@ local function draw()
   item("scheme", "Colours", scLabel)
   local dfree, dn = dofile("/hollow/lib/disks.lua").totals()
   item("disk", "Disk space", math.floor(dfree / 1024) .. "K free" .. (dn > 0 and (" (" .. dn .. " disk" .. (dn == 1 and "" or "s") .. ")") or ""), fs.getFreeSpace("/") < 120000 and theme.warn or nil)
-  item("layout", "Layout", cfg.layout == "classic" and "Classic" or "Windows")
+  local isPhone = cfg.layout == "phone" or (cfg.layout == nil and pocket ~= nil)
+  item("layout", "Layout", cfg.layout == "classic" and "Classic" or (isPhone and "Phone" or "Windows"))
   item("label", "Computer name", os.getComputerLabel() or "(none)")
   item("user", "Username", cfg.user or "-")
   item("password", "Password", hollow.hasPassword() and "Change" or "Not set")
@@ -263,9 +264,10 @@ local function act(id)
     local i = ui.choose("Colours", opts)
     if i then hollow.setScheme(theme.schemes[i].id) end
   elseif id == "layout" then
-    local i = ui.choose("Layout", { "Windows: taskbar and Start menu at the bottom", "Classic: Hollow bar at the top" })
+    local i = ui.choose("Layout", { "Windows: taskbar and Start menu at the bottom", "Classic: Hollow bar at the top",
+      "Phone: status bar, home screen and back/home/recent buttons" })
     if i then
-      cfg.layout = (i == 2) and "classic" or nil
+      cfg.layout = ({ "windows", "classic", "phone" })[i]
       hollow.saveConfig()
       os.queueEvent("hollow_layout")
     end
