@@ -6,6 +6,29 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.7.1
+
+### Summary
+
+Updates need much less disk space.
+
+### Added
+
+- Nothing.
+
+### Changed
+
+- **Smaller updates**
+  - Updates used to need room for every changed file twice over (a download copy, then a backup), and the last update's backup was still taking up space while the next one checked. Now the old backup is cleared first, downloads are held in memory instead of on disk, and only the extra size of the new files has to fit. A backup is only kept when there's room for it.
+- **Clearer message**
+  - If there still isn't room, the message says how much is needed and how much is free.
+- **Installer**
+  - Running the installer again also clears an old update backup.
+
+### Removed
+
+- Nothing.
+
 ## 1.7.0
 
 ### Summary

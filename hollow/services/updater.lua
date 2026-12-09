@@ -138,39 +138,52 @@ function up.install()
       if localHash("/" .. f.path) ~= f.sha256 then todo[#todo + 1] = f end
     end
   end
-  -- download everything first, into the staging folder
+  -- the last update's backup and any half-finished download only take up room: clear them first
   if fs.exists(STAGE) then fs.delete(STAGE) end
-  local need = 0
-  for _, f in ipairs(todo) do need = need + (f.size or 0) end
-  if need > fs.getFreeSpace("/") then
-    say("error", "Not enough disk space for the update (" .. math.ceil(need / 1024) .. "K needed)")
+  if fs.exists(BACKUP) then fs.delete(BACKUP) end
+  -- room needed: how much bigger the changed files get (they replace the old ones)
+  local need, old = 0, 0
+  for _, f in ipairs(todo) do
+    local cur = fs.exists("/" .. f.path) and fs.getSize("/" .. f.path) or 0
+    old = old + cur
+    need = need + (f.size or 0) - cur
+  end
+  local free = fs.getFreeSpace("/")
+  if need > free - 2048 then
+    say("error", "Not enough disk space for the update (" .. math.ceil(need / 1024) .. "K more needed, "
+      .. math.floor(free / 1024) .. "K free). Delete big files you don't need (old pictures in /images, "
+      .. "programs in the root folder), then press Check now.")
     return
   end
-  say("downloading", "Downloading HollowOS " .. m.version .. "...")
+  -- download everything into memory first and check every file, so nothing changes unless all of it is good
+  say("downloading", "Downloading " .. (hollow.name or "HollowOS") .. " " .. m.version .. "...")
+  local got = {}
   for i, f in ipairs(todo) do
     up.progress = { done = i - 1, total = #todo }
     os.queueEvent("hollow_update")
     local data, err = get(raw(f.path))
-    if not data then fs.delete(STAGE); say("error", "Download failed (" .. f.path .. "): " .. tostring(err)); return end
+    if not data then say("error", "Download failed (" .. f.path .. "): " .. tostring(err)); return end
     if not fileOK(f.path, data, f.sha256) then
-      fs.delete(STAGE)
       say("error", "Download of " .. f.path .. " didn't match its checksum. Nothing was changed.")
       return
     end
-    local h = fs.open(STAGE .. "/" .. f.path, "wb")
-    h.write(data)
-    h.close()
+    got[i] = data
   end
   up.progress = nil
 
-  -- swap the files in, keeping the old ones in /hollow/.backup
-  say("installing", "Installing HollowOS " .. m.version .. "...")
-  if fs.exists(BACKUP) then fs.delete(BACKUP) end
-  for _, f in ipairs(todo) do
+  -- swap the files in, keeping the old ones in /hollow/.backup if there's room for them
+  say("installing", "Installing " .. (hollow.name or "HollowOS") .. " " .. m.version .. "...")
+  local backup = fs.getFreeSpace("/") - math.max(0, need) > old + 8192
+  for i, f in ipairs(todo) do
     local dest = "/" .. f.path
-    if fs.exists(dest) then fs.copy(dest, BACKUP .. "/" .. f.path) end
-    if fs.exists(dest) then fs.delete(dest) end
-    fs.move(STAGE .. "/" .. f.path, dest)
+    if fs.exists(dest) then
+      if backup then fs.copy(dest, BACKUP .. "/" .. f.path) end
+      fs.delete(dest)
+    end
+    local h = fs.open(dest, "wb")
+    h.write(got[i])
+    h.close()
+    got[i] = nil
   end
   -- files the new version no longer has (apps, libraries and services only)
   local keep = {}
@@ -179,11 +192,12 @@ function up.install()
     if fs.isDir(dir) then
       for _, name in ipairs(fs.list(dir)) do
         local p = dir .. "/" .. name
-        if not keep[p] and not fs.isDir(p) then fs.move(p, BACKUP .. p) end
+        if not keep[p] and not fs.isDir(p) then
+          if backup then fs.move(p, BACKUP .. p) else fs.delete(p) end
+        end
       end
     end
   end
-  fs.delete(STAGE)
   up.ready, up.installed = true, m.version
   if hollow.security then hollow.security.addLog("HollowOS updated to " .. m.version, "ok") end
   say("ready", (hollow.name or "HollowOS") .. " " .. m.version .. " is installed. Restart to finish.")

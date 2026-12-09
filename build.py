@@ -108,6 +108,8 @@ if read():lower():sub(1, 1) ~= "y" then print("Cancelled."); return end
 
 -- keep an existing, non-HollowOS startup program
 keepStartup("hollow/boot.lua")
+-- an old update's backup and leftover downloads only take up disk space
+for _, p in ipairs({{ "/hollow/.backup", "/hollow/.update" }}) do if fs.exists(p) then fs.delete(p) end end
 
 local w = term.getSize()
 local _, y = term.getCursorPos()

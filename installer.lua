@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.7.0 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.7.1 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.7.0"
+local VERSION = "1.7.1"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.28.0"
+local VERSION = "1.28.1"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -639,7 +639,7 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.7.0",
+  version = "1.7.1",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
   apps = { "base", "alerts", "messages", "network", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "settings" },
@@ -3781,6 +3781,17 @@ end
   { path = "hollow/lib/changelog.lua", data = [[
 -- HollowOS Pocket changelog, newest first.
 return {
+  {
+    version = "1.7.1",
+    summary = "Updates need much less disk space.",
+    added = {},
+    changed = {
+      { "Smaller updates", "Updates used to need room for every changed file twice over (a download copy, then a backup), and the last update's backup was still taking up space while the next one checked. Now the old backup is cleared first, downloads are held in memory instead of on disk, and only the extra size of the new files has to fit. A backup is only kept when there's room for it." },
+      { "Clearer message", "If there still isn't room, the message says how much is needed and how much is free." },
+      { "Installer", "Running the installer again also clears an old update backup." },
+    },
+    removed = {},
+  },
   {
     version = "1.7.0",
     summary = "Your HollowOS network in one place: see every computer, update or restart them, copy your look to all of them, and message other users. Plus the App Store.",
@@ -7308,39 +7319,52 @@ function up.install()
       if localHash("/" .. f.path) ~= f.sha256 then todo[#todo + 1] = f end
     end
   end
-  -- download everything first, into the staging folder
+  -- the last update's backup and any half-finished download only take up room: clear them first
   if fs.exists(STAGE) then fs.delete(STAGE) end
-  local need = 0
-  for _, f in ipairs(todo) do need = need + (f.size or 0) end
-  if need > fs.getFreeSpace("/") then
-    say("error", "Not enough disk space for the update (" .. math.ceil(need / 1024) .. "K needed)")
+  if fs.exists(BACKUP) then fs.delete(BACKUP) end
+  -- room needed: how much bigger the changed files get (they replace the old ones)
+  local need, old = 0, 0
+  for _, f in ipairs(todo) do
+    local cur = fs.exists("/" .. f.path) and fs.getSize("/" .. f.path) or 0
+    old = old + cur
+    need = need + (f.size or 0) - cur
+  end
+  local free = fs.getFreeSpace("/")
+  if need > free - 2048 then
+    say("error", "Not enough disk space for the update (" .. math.ceil(need / 1024) .. "K more needed, "
+      .. math.floor(free / 1024) .. "K free). Delete big files you don't need (old pictures in /images, "
+      .. "programs in the root folder), then press Check now.")
     return
   end
-  say("downloading", "Downloading HollowOS " .. m.version .. "...")
+  -- download everything into memory first and check every file, so nothing changes unless all of it is good
+  say("downloading", "Downloading " .. (hollow.name or "HollowOS") .. " " .. m.version .. "...")
+  local got = {}
   for i, f in ipairs(todo) do
     up.progress = { done = i - 1, total = #todo }
     os.queueEvent("hollow_update")
     local data, err = get(raw(f.path))
-    if not data then fs.delete(STAGE); say("error", "Download failed (" .. f.path .. "): " .. tostring(err)); return end
+    if not data then say("error", "Download failed (" .. f.path .. "): " .. tostring(err)); return end
     if not fileOK(f.path, data, f.sha256) then
-      fs.delete(STAGE)
       say("error", "Download of " .. f.path .. " didn't match its checksum. Nothing was changed.")
       return
     end
-    local h = fs.open(STAGE .. "/" .. f.path, "wb")
-    h.write(data)
-    h.close()
+    got[i] = data
   end
   up.progress = nil
 
-  -- swap the files in, keeping the old ones in /hollow/.backup
-  say("installing", "Installing HollowOS " .. m.version .. "...")
-  if fs.exists(BACKUP) then fs.delete(BACKUP) end
-  for _, f in ipairs(todo) do
+  -- swap the files in, keeping the old ones in /hollow/.backup if there's room for them
+  say("installing", "Installing " .. (hollow.name or "HollowOS") .. " " .. m.version .. "...")
+  local backup = fs.getFreeSpace("/") - math.max(0, need) > old + 8192
+  for i, f in ipairs(todo) do
     local dest = "/" .. f.path
-    if fs.exists(dest) then fs.copy(dest, BACKUP .. "/" .. f.path) end
-    if fs.exists(dest) then fs.delete(dest) end
-    fs.move(STAGE .. "/" .. f.path, dest)
+    if fs.exists(dest) then
+      if backup then fs.copy(dest, BACKUP .. "/" .. f.path) end
+      fs.delete(dest)
+    end
+    local h = fs.open(dest, "wb")
+    h.write(got[i])
+    h.close()
+    got[i] = nil
   end
   -- files the new version no longer has (apps, libraries and services only)
   local keep = {}
@@ -7349,11 +7373,12 @@ function up.install()
     if fs.isDir(dir) then
       for _, name in ipairs(fs.list(dir)) do
         local p = dir .. "/" .. name
-        if not keep[p] and not fs.isDir(p) then fs.move(p, BACKUP .. p) end
+        if not keep[p] and not fs.isDir(p) then
+          if backup then fs.move(p, BACKUP .. p) else fs.delete(p) end
+        end
       end
     end
   end
-  fs.delete(STAGE)
   up.ready, up.installed = true, m.version
   if hollow.security then hollow.security.addLog("HollowOS updated to " .. m.version, "ok") end
   say("ready", (hollow.name or "HollowOS") .. " " .. m.version .. " is installed. Restart to finish.")
@@ -7469,6 +7494,8 @@ if read():lower():sub(1, 1) ~= "y" then print("Cancelled."); return end
 
 -- keep an existing, non-HollowOS startup program
 keepStartup("hollow/boot.lua")
+-- an old update's backup and leftover downloads only take up disk space
+for _, p in ipairs({ "/hollow/.backup", "/hollow/.update" }) do if fs.exists(p) then fs.delete(p) end end
 
 local w = term.getSize()
 local _, y = term.getCursorPos()
