@@ -70,7 +70,8 @@ local function draw()
       rows[#rows + 1] = { idx = i + scroll, x = 1, y = y, w = w, h = 1 }
     end
     ui.fill(1, h, w, 1, theme.panel)
-    btns = ui.buttonRow(2, h, { { id = "open", label = "Open" }, { id = "book", label = "Book", bg = theme.bar, fg = theme.text },
+    btns = ui.buttonRow(2, h, { { id = "open", label = "Open" }, { id = "import", label = "Import", bg = theme.bar, fg = theme.text },
+      { id = "book", label = "Book", bg = theme.bar, fg = theme.text },
       { id = "reload", label = "Refresh", bg = theme.bar, fg = theme.text } }, w)
 
   elseif view == "quests" then
@@ -167,8 +168,50 @@ local function openChapter(id)
   end
 end
 
+-- Bring in what's already done in game, from a copy of the world's embersquesting_progress.dat
+local FILE = "embersquesting_progress.dat"
+local function importData(data)
+  busy("Reading your quest progress...")
+  local owners, err = qb.readProgress(data, function() end)
+  loading = nil
+  if not owners then ui.alert("Import", err); return end
+  local pick = owners[1]
+  if #owners > 1 then
+    local opts = {}
+    for i, o in ipairs(owners) do opts[i] = o.owner:sub(1, 8) .. "...  " .. #o.quests .. " quests done" end
+    local i = ui.choose("Whose progress? (players and teams, by ID)", opts)
+    if not i then return end
+    pick = owners[i]
+  end
+  local new = qb.importDone(pick.quests)
+  ui.alert("Import", #pick.quests .. " quests are done in game; " .. new .. " of them were new here. They're shared with your network too.")
+end
+
+local function findFile()
+  for _, p in ipairs({ "/" .. FILE, "/downloads/" .. FILE, "/hollow/data/" .. FILE }) do
+    if fs.exists(p) then return p end
+  end
+  for _, n in ipairs(fs.list("/")) do
+    if n:lower():match("embersquesting.*%.dat$") then return "/" .. n end
+  end
+end
+
+local function import()
+  local p = findFile()
+  if p then
+    local f = fs.open(p, "rb")
+    local data = f.readAll()
+    f.close()
+    importData(data)
+    if ui.confirm("Import", "Delete " .. p .. " now that it's imported? (It's only a copy.)", "Delete") then fs.delete(p) end
+    return
+  end
+  ui.alert("Import", "Copy your world's data/" .. FILE .. " to this computer: drag the file onto this screen while Quests is open, or put it in the computer's folder (world/computercraft/computer/" .. os.getComputerID() .. "/ on the server). Then press Import.")
+end
+
 local function act(id)
-  if id == "reload" then busy("Downloading the quest book..."); qb.loadIndex(true); loading = nil
+  if id == "import" then import()
+  elseif id == "reload" then busy("Downloading the quest book..."); qb.loadIndex(true); loading = nil
   elseif id == "book" then
     local i = ui.choose("Quest book", { "Chevron Ten (Darkmoon Hollow)", "Another book (web address)" })
     if i == 1 then qb.setBook(qb.DEFAULT)
@@ -208,6 +251,15 @@ local timer = os.startTimer(10)
 while true do
   local e, a, x, y = os.pullEvent()
   if e == "hollow_quests" or e == "term_resize" or e == "hollow_storage" then draw()
+  elseif e == "file_transfer" then
+    -- a file dragged onto the screen
+    local ok, files = pcall(function() return a.getFiles() end)
+    for _, f in ipairs(ok and files or {}) do
+      local data = f.readAll()
+      pcall(f.close)
+      importData(data)
+    end
+    draw()
   elseif e == "timer" and a == timer then timer = os.startTimer(10); draw()
   elseif e == "mouse_click" then
     local id = ui.hitAny(btns, x, y)

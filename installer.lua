@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.8.0 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.8.1 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.8.0"
+local VERSION = "1.8.1"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.29.0"
+local VERSION = "1.29.1"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -640,7 +640,7 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.8.0",
+  version = "1.8.1",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
   apps = { "base", "quests", "alerts", "messages", "network", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "settings" },
@@ -2915,7 +2915,8 @@ local function draw()
       rows[#rows + 1] = { idx = i + scroll, x = 1, y = y, w = w, h = 1 }
     end
     ui.fill(1, h, w, 1, theme.panel)
-    btns = ui.buttonRow(2, h, { { id = "open", label = "Open" }, { id = "book", label = "Book", bg = theme.bar, fg = theme.text },
+    btns = ui.buttonRow(2, h, { { id = "open", label = "Open" }, { id = "import", label = "Import", bg = theme.bar, fg = theme.text },
+      { id = "book", label = "Book", bg = theme.bar, fg = theme.text },
       { id = "reload", label = "Refresh", bg = theme.bar, fg = theme.text } }, w)
 
   elseif view == "quests" then
@@ -3012,8 +3013,50 @@ local function openChapter(id)
   end
 end
 
+-- Bring in what's already done in game, from a copy of the world's embersquesting_progress.dat
+local FILE = "embersquesting_progress.dat"
+local function importData(data)
+  busy("Reading your quest progress...")
+  local owners, err = qb.readProgress(data, function() end)
+  loading = nil
+  if not owners then ui.alert("Import", err); return end
+  local pick = owners[1]
+  if #owners > 1 then
+    local opts = {}
+    for i, o in ipairs(owners) do opts[i] = o.owner:sub(1, 8) .. "...  " .. #o.quests .. " quests done" end
+    local i = ui.choose("Whose progress? (players and teams, by ID)", opts)
+    if not i then return end
+    pick = owners[i]
+  end
+  local new = qb.importDone(pick.quests)
+  ui.alert("Import", #pick.quests .. " quests are done in game; " .. new .. " of them were new here. They're shared with your network too.")
+end
+
+local function findFile()
+  for _, p in ipairs({ "/" .. FILE, "/downloads/" .. FILE, "/hollow/data/" .. FILE }) do
+    if fs.exists(p) then return p end
+  end
+  for _, n in ipairs(fs.list("/")) do
+    if n:lower():match("embersquesting.*%.dat$") then return "/" .. n end
+  end
+end
+
+local function import()
+  local p = findFile()
+  if p then
+    local f = fs.open(p, "rb")
+    local data = f.readAll()
+    f.close()
+    importData(data)
+    if ui.confirm("Import", "Delete " .. p .. " now that it's imported? (It's only a copy.)", "Delete") then fs.delete(p) end
+    return
+  end
+  ui.alert("Import", "Copy your world's data/" .. FILE .. " to this computer: drag the file onto this screen while Quests is open, or put it in the computer's folder (world/computercraft/computer/" .. os.getComputerID() .. "/ on the server). Then press Import.")
+end
+
 local function act(id)
-  if id == "reload" then busy("Downloading the quest book..."); qb.loadIndex(true); loading = nil
+  if id == "import" then import()
+  elseif id == "reload" then busy("Downloading the quest book..."); qb.loadIndex(true); loading = nil
   elseif id == "book" then
     local i = ui.choose("Quest book", { "Chevron Ten (Darkmoon Hollow)", "Another book (web address)" })
     if i == 1 then qb.setBook(qb.DEFAULT)
@@ -3053,6 +3096,15 @@ local timer = os.startTimer(10)
 while true do
   local e, a, x, y = os.pullEvent()
   if e == "hollow_quests" or e == "term_resize" or e == "hollow_storage" then draw()
+  elseif e == "file_transfer" then
+    -- a file dragged onto the screen
+    local ok, files = pcall(function() return a.getFiles() end)
+    for _, f in ipairs(ok and files or {}) do
+      local data = f.readAll()
+      pcall(f.close)
+      importData(data)
+    end
+    draw()
   elseif e == "timer" and a == timer then timer = os.startTimer(10); draw()
   elseif e == "mouse_click" then
     local id = ui.hitAny(btns, x, y)
@@ -4025,6 +4077,15 @@ end
   { path = "hollow/lib/changelog.lua", data = [[
 -- HollowOS Pocket changelog, newest first.
 return {
+  {
+    version = "1.8.1",
+    summary = "Quests can import the progress you already have in game.",
+    added = {
+      { "Import", "Quests > Import reads a copy of your world's data/embersquesting_progress.dat and ticks every quest you've finished in game (and shares them with your network). Drag the file onto the computer's screen while Quests is open, or put it in the computer's folder, then press Import. If the file has more than one player or team, you pick whose." },
+    },
+    changed = {},
+    removed = {},
+  },
   {
     version = "1.8.0",
     summary = "A Quests app for your modpack's Ember's Questing quest book, starting with Chevron Ten.",
@@ -5332,6 +5393,124 @@ function qb.total()
     done = done + math.min(c.count or 0, qb.doneCount(c.id))
   end
   return done, all
+end
+
+-- Import from Ember's Questing ---------------------------------------------------
+-- The mod keeps everyone's progress in the world's data/embersquesting_progress.dat (gzip + NBT).
+-- HollowOS can read a copy of that file: dragged onto the computer's screen, or put in its folder.
+
+local function gunzip(data, tick)
+  if data:byte(1) ~= 0x1f or data:byte(2) ~= 0x8b then return data end
+  local band = bit32.band
+  local flg, pos = data:byte(4), 11
+  if band(flg, 4) ~= 0 then pos = pos + 2 + data:byte(pos) + data:byte(pos + 1) * 256 end
+  if band(flg, 8) ~= 0 then pos = data:find("\0", pos, true) + 1 end
+  if band(flg, 16) ~= 0 then pos = data:find("\0", pos, true) + 1 end
+  if band(flg, 2) ~= 0 then pos = pos + 2 end
+  local png = dofile("/hollow/lib/png.lua")
+  local parts, buf, n = {}, {}, 0
+  png.inflate(data, pos, function(b)
+    n = n + 1
+    buf[n] = string.char(b)
+    if n >= 4096 then parts[#parts + 1] = table.concat(buf); buf, n = {}, 0 end
+  end, tick or function() end)
+  parts[#parts + 1] = table.concat(buf, "", 1, n)
+  return table.concat(parts)
+end
+
+-- A small NBT reader: compounds become tables, lists become arrays; numbers we don't need are skipped
+local function readNBT(s)
+  local pos = 1
+  local function u8() local b = s:byte(pos); pos = pos + 1; return b end
+  local function u16() local a, b = s:byte(pos, pos + 1); pos = pos + 2; return a * 256 + b end
+  local function i32()
+    local a, b, c, d = s:byte(pos, pos + 3); pos = pos + 4
+    local v = ((a * 256 + b) * 256 + c) * 256 + d
+    if v >= 2147483648 then v = v - 4294967296 end
+    return v
+  end
+  local function str() local l = u16(); local v = s:sub(pos, pos + l - 1); pos = pos + l; return v end
+  local payload
+  payload = function(t)
+    if t == 1 then local v = u8(); return v >= 128 and v - 256 or v
+    elseif t == 2 then local v = u16(); return v >= 32768 and v - 65536 or v
+    elseif t == 3 then return i32()
+    elseif t == 4 then pos = pos + 8; return 0
+    elseif t == 5 then pos = pos + 4; return 0
+    elseif t == 6 then pos = pos + 8; return 0
+    elseif t == 7 then local n = i32(); pos = pos + n; return {}
+    elseif t == 8 then return str()
+    elseif t == 9 then
+      local et, n = u8(), i32()
+      local out = {}
+      for i = 1, n do out[i] = payload(et) end
+      return out
+    elseif t == 10 then
+      local out = {}
+      while true do
+        local tt = u8()
+        if tt == 0 or tt == nil then return out end
+        local k = str()
+        out[k] = payload(tt)
+      end
+    elseif t == 11 then local n = i32(); pos = pos + 4 * n; return {}
+    elseif t == 12 then local n = i32(); pos = pos + 8 * n; return {}
+    end
+    error("not an NBT file")
+  end
+  local t = u8()
+  str()
+  return payload(t)
+end
+
+-- Read embersquesting_progress.dat. Returns a list of { owner = uuid, quests = { "chapter/quest", ... } },
+-- most quests first, or nil and a reason.
+function qb.readProgress(data, tick)
+  local ok, raw = pcall(gunzip, data, tick)
+  if not ok then return nil, "That file isn't Ember's Questing progress (it didn't unzip)" end
+  local ok2, root = pcall(readNBT, raw)
+  if not ok2 or type(root) ~= "table" then return nil, "That file isn't Ember's Questing progress" end
+  local owners = (root.data or root).owners
+  if type(owners) ~= "table" then return nil, "No quest progress in that file" end
+  local out = {}
+  for uuid, o in pairs(owners) do
+    local list = {}
+    for id, q in pairs((type(o) == "table" and o.quests) or {}) do
+      if type(q) == "table" and (q.completed == 1 or (q.completions or 0) > 0) then list[#list + 1] = id end
+    end
+    if #list > 0 then out[#out + 1] = { owner = uuid, quests = list } end
+  end
+  table.sort(out, function(a, b) return #a.quests > #b.quests end)
+  if #out == 0 then return nil, "Nobody has finished a quest in that file yet" end
+  return out
+end
+
+-- Mark a list of "chapter/quest" ids done; returns how many were new. Shares them in one go.
+function qb.importDone(list)
+  local set = doneSet()
+  local new, shared = 0, {}
+  for _, id in ipairs(list) do
+    local ch, q = id:match("^([^/]+)/(.+)$")
+    if ch then
+      set[ch] = set[ch] or {}
+      if not set[ch][q] then set[ch][q] = true; new = new + 1 end
+      shared[#shared + 1] = id
+    end
+  end
+  hollow.saveConfig()
+  os.queueEvent("hollow_quests")
+  if hollow.net and hollow.net.questBulk then pcall(hollow.net.questBulk, key(), shared) end
+  return new
+end
+function qb.remoteBulk(book, list)
+  if book ~= key() then return end
+  local set = doneSet()
+  for _, id in ipairs(list) do
+    local ch, q = tostring(id):match("^([^/]+)/(.+)$")
+    if ch then set[ch] = set[ch] or {}; set[ch][q] = true end
+  end
+  hollow.saveConfig()
+  os.queueEvent("hollow_quests")
 end
 
 -- Names and tasks ---------------------------------------------------------------
@@ -7356,6 +7535,10 @@ function net.quest(book, chapterId, questId, done)
   return send(nil, { type = "quest", book = book, chapter = chapterId, quest = questId, done = done and true or false, user = me() })
 end
 
+function net.questBulk(book, list)
+  return send(nil, { type = "quest_bulk", book = book, list = list, user = me() })
+end
+
 function net.deleteAll(which)
   if which == "inbox" then net.inbox = {} else net.outbox = {} end
   save()
@@ -7375,6 +7558,9 @@ local function onMessage(id, m)
       qb.remote(m.book, m.chapter, m.quest, m.done)
       if m.done and not was then hollow.notify(tostring(m.user or "Someone") .. " finished a quest", 3) end
     end
+  elseif m.type == "quest_bulk" and type(m.book) == "string" and type(m.list) == "table" then
+    local ok, qb = pcall(function() return dofile("/hollow/lib/questbook.lua")(hollow) end)
+    if ok and qb then qb.remoteBulk(m.book, m.list) end
   elseif m.type == "hello?" then
     hello()
   elseif m.type == "cmd" then

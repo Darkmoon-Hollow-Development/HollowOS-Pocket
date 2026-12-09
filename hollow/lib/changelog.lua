@@ -1,6 +1,15 @@
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.8.1",
+    summary = "Quests can import the progress you already have in game.",
+    added = {
+      { "Import", "Quests > Import reads a copy of your world's data/embersquesting_progress.dat and ticks every quest you've finished in game (and shares them with your network). Drag the file onto the computer's screen while Quests is open, or put it in the computer's folder, then press Import. If the file has more than one player or team, you pick whose." },
+    },
+    changed = {},
+    removed = {},
+  },
+  {
     version = "1.8.0",
     summary = "A Quests app for your modpack's Ember's Questing quest book, starting with Chevron Ten.",
     added = {

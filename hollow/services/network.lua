@@ -93,6 +93,10 @@ function net.quest(book, chapterId, questId, done)
   return send(nil, { type = "quest", book = book, chapter = chapterId, quest = questId, done = done and true or false, user = me() })
 end
 
+function net.questBulk(book, list)
+  return send(nil, { type = "quest_bulk", book = book, list = list, user = me() })
+end
+
 function net.deleteAll(which)
   if which == "inbox" then net.inbox = {} else net.outbox = {} end
   save()
@@ -112,6 +116,9 @@ local function onMessage(id, m)
       qb.remote(m.book, m.chapter, m.quest, m.done)
       if m.done and not was then hollow.notify(tostring(m.user or "Someone") .. " finished a quest", 3) end
     end
+  elseif m.type == "quest_bulk" and type(m.book) == "string" and type(m.list) == "table" then
+    local ok, qb = pcall(function() return dofile("/hollow/lib/questbook.lua")(hollow) end)
+    if ok and qb then qb.remoteBulk(m.book, m.list) end
   elseif m.type == "hello?" then
     hello()
   elseif m.type == "cmd" then
