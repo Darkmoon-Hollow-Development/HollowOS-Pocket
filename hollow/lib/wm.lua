@@ -87,7 +87,7 @@ return function(env)
     else ui.text(1, by, label, theme.onAccent, theme.accent) end
     -- Windows layout: the Widgets button, just right of Start
     widgetBtn = nil
-    if win and W >= 30 then
+    if win and W >= 20 then
       local wl = W >= 46 and " \15 Widgets " or " \15 "
       local open = menu and menu.widgets
       ui.text(menuBtn.w + 1, by, wl, open and theme.text or theme.moon, open and theme.panel or theme.bar)

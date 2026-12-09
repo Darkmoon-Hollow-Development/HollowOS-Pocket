@@ -6,6 +6,25 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.10.1
+
+### Summary
+
+The Widgets button shows on pocket-sized screens too.
+
+### Added
+
+- Nothing.
+
+### Changed
+
+- **Widgets on small screens**
+  - The Widgets button (a sun next to Start) now fits on pocket computers and small monitors.
+
+### Removed
+
+- Nothing.
+
 ## 1.10.0
 
 ### Summary

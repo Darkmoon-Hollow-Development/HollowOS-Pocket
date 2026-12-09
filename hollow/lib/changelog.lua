@@ -1,6 +1,15 @@
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.10.1",
+    summary = "The Widgets button shows on pocket-sized screens too.",
+    added = {},
+    changed = {
+      { "Widgets on small screens", "The Widgets button (a sun next to Start) now fits on pocket computers and small monitors." },
+    },
+    removed = {},
+  },
+  {
     version = "1.10.0",
     summary = "A Widgets panel, a Recycle Bin, and screenshots.",
     added = {
