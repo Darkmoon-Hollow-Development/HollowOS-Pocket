@@ -6,7 +6,9 @@
 return function(hollow)
 if hollow.terrain then return hollow.terrain end
 
-local T = { chunks = {}, dirty = false, count = 0 }
+local T = { chunks = {}, dirty = false, count = 0, ov = nil }
+-- ov: a coarser map imported from Xaero's World Map or JourneyMap: { res = blocks per cell, dim, tiles = { ["rx,rz"] = string } },
+-- one 512x512-block region per tile, (512/res)^2 colours. Scanned chunks are drawn over it.
 hollow.terrain = T
 local FILE = "/hollow/data/terrain.db"
 local MAX_CHUNKS = 400 -- about 110K on disk at most
@@ -18,7 +20,7 @@ local RULES = {
   { "blue_ice", "3" }, { "packed_ice", "3" }, { "ice", "3" },
   { "powder_snow", "0" }, { "snow", "0" },
   { "red_sand", "1" }, { "terracotta", "1" }, { "sandstone", "4" }, { "sand", "4" }, { "end_stone", "4" },
-  { "leaves", "d" }, { "vine", "d" }, { "cactus", "d" }, { "lily_pad", "d" },
+  { "maple_leaves", "e" }, { "leaves", "d" }, { "vine", "d" }, { "cactus", "d" }, { "lily_pad", "d" },
   { "grass_block", "5" }, { "moss", "5" }, { "mycelium", "a" }, { "grass", "5" }, { "fern", "5" }, { "flower", "5" },
   { "farmland", "c" }, { "podzol", "c" }, { "dirt", "c" }, { "mud", "c" }, { "rooted", "c" },
   { "log", "c" }, { "wood", "c" }, { "planks", "c" }, { "stripped", "c" }, { "crop", "5" }, { "wheat", "4" },
@@ -92,16 +94,66 @@ local function trim(dim, x, z)
   T.count = MAX_CHUNKS
 end
 
+local function fromOverview(dim, x, z)
+  local ov = T.ov
+  if not ov or (ov.dim or "minecraft:overworld") ~= (dim or "minecraft:overworld") then return nil end
+  local rx, rz = math.floor(x / 512), math.floor(z / 512)
+  local tile = ov.tiles[rx .. "," .. rz]
+  if not tile then return nil end
+  local n = 512 / ov.res
+  local i = math.floor((z - rz * 512) / ov.res) * n + math.floor((x - rx * 512) / ov.res) + 1
+  local ch = tile:sub(i, i)
+  if ch == " " or ch == "" then return nil end
+  return ch
+end
+
 -- The colour at world x, z (nil when unknown)
 function T.at(dim, x, z)
   x, z = math.floor(x), math.floor(z)
   local cx, cz = math.floor(x / 16), math.floor(z / 16)
   local c = T.chunks[key(dim, cx, cz)]
-  if not c then return nil end
-  local i = (z - cz * 16) * 16 + (x - cx * 16) + 1
-  local ch = c:sub(i, i)
-  if ch == " " then return nil end
-  return ch
+  if c then
+    local i = (z - cz * 16) * 16 + (x - cx * 16) + 1
+    local ch = c:sub(i, i)
+    if ch ~= " " then return ch end
+  end
+  return fromOverview(dim, x, z)
+end
+
+function T.known() return T.count > 0 or T.ov ~= nil end
+
+-- Import a map made by tools/journeymap.py (a .hmap file). Returns the number of regions, or nil and why.
+local OVFILE = "/hollow/data/overview.hmap"
+local function decode(rle)
+  local out = {}
+  for ch, n in rle:gmatch("(.)(%d+),") do out[#out + 1] = string.rep(ch, tonumber(n)) end
+  return table.concat(out)
+end
+function T.loadOverview(text, keep)
+  local t = textutils.unserialize(text or "")
+  if type(t) ~= "table" or t.format ~= "hollow-map" or type(t.tiles) ~= "table" then return nil, "That isn't a HollowOS map file (.hmap)" end
+  local tiles, n = {}, 0
+  for k, rle in pairs(t.tiles) do tiles[k] = decode(rle); n = n + 1 end
+  T.ov = { res = t.res or 8, dim = t.dim, tiles = tiles, name = t.name }
+  if keep then
+    local dir = dofile("/hollow/lib/disks.lua").place("data", #text, false) or "/hollow/data"
+    local path = dir .. "/overview.hmap"
+    if hollow.config.map and hollow.config.map.overview and fs.exists(hollow.config.map.overview) then fs.delete(hollow.config.map.overview) end
+    local f = fs.open(path, "w")
+    if f then f.write(text); f.close() end
+    hollow.config.map = hollow.config.map or {}
+    hollow.config.map.overview = path
+    hollow.saveConfig()
+  end
+  os.queueEvent("hollow_map")
+  return n
+end
+function T.dropOverview()
+  local p = hollow.config.map and hollow.config.map.overview
+  if p and fs.exists(p) then fs.delete(p) end
+  if hollow.config.map then hollow.config.map.overview = nil; hollow.saveConfig() end
+  T.ov = nil
+  os.queueEvent("hollow_map")
 end
 
 -- Put columns in: cols = { [x .. "," .. z] = blit colour } in world coordinates.
@@ -186,5 +238,10 @@ function T.clear()
 end
 
 T.load()
+do
+  local p = hollow.config.map and hollow.config.map.overview
+  local f = p and fs.open(p, "r")
+  if f then local text = f.readAll(); f.close(); pcall(T.loadOverview, text, false) end
+end
 return T
 end

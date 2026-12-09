@@ -64,7 +64,7 @@ function M.draw(ui, theme, x0, y0, w, h, view, markers)
   -- the ground, where it's been scanned (view.terrain = lib/terrain.lua's table)
   local ground = {}
   local T = view.terrain
-  if T and T.count > 0 then
+  if T and (T.count > 0 or T.ov) then
     local bgHex = colors.toBlit(theme.bg)
     for row = 0, h - 1 do
       local wz = top + (row + 0.5) * s * ROW

@@ -6,6 +6,34 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.13.0
+
+### Summary
+
+The Map can show everything you've explored: import your Xaero's World Map or JourneyMap map and the land fills in like your minimap.
+
+### Added
+
+- **Import your minimap**
+  - Land > Import a map file reads a .hmap file made from Xaero's World Map (tools/xaero.py) or JourneyMap (tools/journeymap.py) on your PC. Drag it onto the pocket's screen while the Map is open, or put it in the pocket's folder. Water, grass, autumn trees, sand, stone, roads and buildings show in colour under the players and waypoints, as far as you've explored.
+- **Land menu**
+  - The Land button now opens a menu: turn the land on or off, import a map, remove the imported map, or forget scanned chunks.
+
+### Changed
+
+- **Map zoom**
+  - The Map starts zoomed in when it has land to show, and Me zooms in on you, so the ground is easy to read on the small screen.
+- **Land status**
+  - When there's no land, the bottom line says why: no position set, a scanner problem, or nothing scanned or imported yet.
+- **Maple leaves**
+  - Maple leaves are red on the Map, like they are in game.
+- **Map buttons**
+  - On the pocket the Map's Land button was cut off the toolbar. It fits now, and turning names on and off moved into the Land menu.
+
+### Removed
+
+- Nothing.
+
 ## 1.12.0
 
 ### Summary

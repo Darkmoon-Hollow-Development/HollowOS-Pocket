@@ -20,6 +20,30 @@ end
 
 local function mc() return cfg.map end
 
+-- a .hmap file (made by HollowOS's tools/xaero.py or tools/journeymap.py from your minimap): dragged onto the
+-- screen, or put in the computer's folder
+local function importText(text)
+  local T = hollow.terrain
+  if not T then return end
+  local n, err = T.loadOverview(text, true)
+  if not n then ui.alert("Import", err); return end
+  ui.alert("Import", n .. " map regions imported (" .. (T.ov.res or 8) .. " blocks per dot). Zoom out to see more of it.")
+  view.scale = math.max(view.scale, 4)
+end
+local function importMap()
+  for _, n in ipairs(fs.list("/")) do
+    if n:lower():match("%.hmap$") then
+      local f = fs.open("/" .. n, "r")
+      local text = f.readAll()
+      f.close()
+      importText(text)
+      if hollow.terrain.ov and ui.confirm("Import", "Delete /" .. n .. " now? (A copy was kept for the Map.)", "Delete") then fs.delete("/" .. n) end
+      return
+    end
+  end
+  ui.alert("Import", "Make a .hmap file from your minimap with HollowOS's tools/xaero.py (Xaero's World Map) or tools/journeymap.py (JourneyMap), then drag it onto this screen while the Map is open, or put it in the computer's folder (world/computercraft/computer/" .. os.getComputerID() .. "/ on the server), and choose Import again.")
+end
+
 local function centreOnMe()
   if map.me then view.cx, view.cz = map.me.x, map.me.z end
 end
@@ -44,14 +68,17 @@ local function draw()
   btns, listHits = {}, {}
   -- toolbar
   ui.fill(1, 1, w, 1, theme.panel)
-  local r = ui.buttonRow(1, 1, {
+  local tools = {
     { id = "out", label = "-", bg = theme.bar, fg = theme.text },
     { id = "in", label = "+", bg = theme.bar, fg = theme.text },
     { id = "fit", label = "All", bg = theme.bar, fg = theme.text },
     { id = "me", label = "Me", bg = followMe and theme.accent or theme.bar, fg = followMe and theme.onAccent or theme.text },
     { id = "labels", label = "Aa", bg = view.labels and theme.accent or theme.bar, fg = view.labels and theme.onAccent or theme.text },
     { id = "land", label = "Land", bg = mc().terrain ~= false and theme.accent or theme.bar, fg = mc().terrain ~= false and theme.onAccent or theme.text },
-  }, w)
+  }
+  -- on a pocket there's no room for every button: names move into the Land menu
+  if w < 31 then table.remove(tools, 5) end
+  local r = ui.buttonRow(1, 1, tools, w)
   for k, v in pairs(r) do btns[k] = v end
   local pos = "X " .. math.floor(view.cx) .. "  Z " .. math.floor(view.cz)
   if #pos + 28 <= w then ui.text(w - #pos, 1, pos, theme.dim, theme.panel) end
@@ -62,9 +89,15 @@ local function draw()
   view.dim = mc().dim
   view.terrain = (mc().terrain ~= false) and hollow.terrain or nil
   drawn = render.draw(ui, theme, area.x, area.y, area.w, area.h, view, map.markers())
+  -- why there's no land yet
   local T = hollow.terrain
-  if mc().terrain ~= false and T and T.count == 0 and map.me then
-    local msg = map.scanner and map.scanner() and "Scanning the ground..." or "No land yet: needs a Geo Scanner (here, or on a turtle)"
+  if mc().terrain ~= false and T and not T.known() then
+    local msg
+    if map.scanner and map.scanner() then
+      msg = not map.me and "Set this computer's position to scan" or (map.scanError and ("Scanner: " .. map.scanError) or "Scanning the ground...")
+    else
+      msg = "No land yet: Land > Import a map, or add a Geo Scanner"
+    end
     ui.text(area.x + 1, area.y + area.h - 1, ui.trunc(msg, area.w - 2), theme.dim, theme.bg)
   end
   if not map.me then
@@ -153,9 +186,21 @@ local function act(id)
   elseif id == "fit" then
     followMe = false
     view.cx, view.cz, view.scale = render.fit(map.markers(), area.w, area.h, mc().dim)
-  elseif id == "me" then followMe = true; centreOnMe()
+  elseif id == "me" then followMe = true; centreOnMe(); view.scale = math.min(view.scale, 2)
   elseif id == "labels" then view.labels = not view.labels
-  elseif id == "land" then mc().terrain = (mc().terrain == false); hollow.saveConfig()
+  elseif id == "land" then
+    local T = hollow.terrain
+    local opts = { "Land: " .. (mc().terrain == false and "off (turn on)" or "on (turn off)"), "Import a map file (.hmap)" }
+    if T and T.ov then opts[#opts + 1] = "Remove the imported map" end
+    if T and T.count > 0 then opts[#opts + 1] = "Forget scanned land (" .. T.count .. " chunks)" end
+    local namesOpt = "Names: " .. (view.labels and "on (turn off)" or "off (turn on)")
+    if not btns.labels then opts[#opts + 1] = namesOpt end
+    local i = ui.choose("Land", opts)
+    if i == 1 then mc().terrain = (mc().terrain == false); hollow.saveConfig()
+    elseif i == 2 then importMap()
+    elseif opts[i] == namesOpt then view.labels = not view.labels
+    elseif opts[i] == "Remove the imported map" then T.dropOverview()
+    elseif i and opts[i]:find("^Forget") then T.clear() end
   elseif id == "addwp" then
     local name = ui.prompt("New waypoint", "Name (for example: Stargate, Mine, Outpost):")
     if not name or name == "" then return end
@@ -205,10 +250,20 @@ local function act(id)
 end
 
 centreOnMe()
+-- start close enough in to see the land
+if hollow.terrain and hollow.terrain.known() then view.scale = math.min(view.scale, 4) end
 draw()
 while true do
   local e, a, x, y = os.pullEvent()
-  if e == "hollow_map" then
+  if e == "file_transfer" then
+    local ok, files = pcall(function() return a.getFiles() end)
+    for _, f in ipairs(ok and files or {}) do
+      local text = f.readAll()
+      pcall(f.close)
+      importText(text)
+    end
+    draw()
+  elseif e == "hollow_map" then
     if followMe then centreOnMe() end
     draw()
   elseif e == "mouse_click" then

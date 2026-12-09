@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.12.0 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.13.0 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.12.0"
+local VERSION = "1.13.0"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.34.0"
+local VERSION = "1.35.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -652,7 +652,7 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.12.0",
+  version = "1.13.0",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
   apps = { "base", "quests", "calendar", "alerts", "messages", "network", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "trash", "settings" },
@@ -2355,6 +2355,30 @@ end
 
 local function mc() return cfg.map end
 
+-- a .hmap file (made by HollowOS's tools/xaero.py or tools/journeymap.py from your minimap): dragged onto the
+-- screen, or put in the computer's folder
+local function importText(text)
+  local T = hollow.terrain
+  if not T then return end
+  local n, err = T.loadOverview(text, true)
+  if not n then ui.alert("Import", err); return end
+  ui.alert("Import", n .. " map regions imported (" .. (T.ov.res or 8) .. " blocks per dot). Zoom out to see more of it.")
+  view.scale = math.max(view.scale, 4)
+end
+local function importMap()
+  for _, n in ipairs(fs.list("/")) do
+    if n:lower():match("%.hmap$") then
+      local f = fs.open("/" .. n, "r")
+      local text = f.readAll()
+      f.close()
+      importText(text)
+      if hollow.terrain.ov and ui.confirm("Import", "Delete /" .. n .. " now? (A copy was kept for the Map.)", "Delete") then fs.delete("/" .. n) end
+      return
+    end
+  end
+  ui.alert("Import", "Make a .hmap file from your minimap with HollowOS's tools/xaero.py (Xaero's World Map) or tools/journeymap.py (JourneyMap), then drag it onto this screen while the Map is open, or put it in the computer's folder (world/computercraft/computer/" .. os.getComputerID() .. "/ on the server), and choose Import again.")
+end
+
 local function centreOnMe()
   if map.me then view.cx, view.cz = map.me.x, map.me.z end
 end
@@ -2379,14 +2403,17 @@ local function draw()
   btns, listHits = {}, {}
   -- toolbar
   ui.fill(1, 1, w, 1, theme.panel)
-  local r = ui.buttonRow(1, 1, {
+  local tools = {
     { id = "out", label = "-", bg = theme.bar, fg = theme.text },
     { id = "in", label = "+", bg = theme.bar, fg = theme.text },
     { id = "fit", label = "All", bg = theme.bar, fg = theme.text },
     { id = "me", label = "Me", bg = followMe and theme.accent or theme.bar, fg = followMe and theme.onAccent or theme.text },
     { id = "labels", label = "Aa", bg = view.labels and theme.accent or theme.bar, fg = view.labels and theme.onAccent or theme.text },
     { id = "land", label = "Land", bg = mc().terrain ~= false and theme.accent or theme.bar, fg = mc().terrain ~= false and theme.onAccent or theme.text },
-  }, w)
+  }
+  -- on a pocket there's no room for every button: names move into the Land menu
+  if w < 31 then table.remove(tools, 5) end
+  local r = ui.buttonRow(1, 1, tools, w)
   for k, v in pairs(r) do btns[k] = v end
   local pos = "X " .. math.floor(view.cx) .. "  Z " .. math.floor(view.cz)
   if #pos + 28 <= w then ui.text(w - #pos, 1, pos, theme.dim, theme.panel) end
@@ -2397,9 +2424,15 @@ local function draw()
   view.dim = mc().dim
   view.terrain = (mc().terrain ~= false) and hollow.terrain or nil
   drawn = render.draw(ui, theme, area.x, area.y, area.w, area.h, view, map.markers())
+  -- why there's no land yet
   local T = hollow.terrain
-  if mc().terrain ~= false and T and T.count == 0 and map.me then
-    local msg = map.scanner and map.scanner() and "Scanning the ground..." or "No land yet: needs a Geo Scanner (here, or on a turtle)"
+  if mc().terrain ~= false and T and not T.known() then
+    local msg
+    if map.scanner and map.scanner() then
+      msg = not map.me and "Set this computer's position to scan" or (map.scanError and ("Scanner: " .. map.scanError) or "Scanning the ground...")
+    else
+      msg = "No land yet: Land > Import a map, or add a Geo Scanner"
+    end
     ui.text(area.x + 1, area.y + area.h - 1, ui.trunc(msg, area.w - 2), theme.dim, theme.bg)
   end
   if not map.me then
@@ -2488,9 +2521,21 @@ local function act(id)
   elseif id == "fit" then
     followMe = false
     view.cx, view.cz, view.scale = render.fit(map.markers(), area.w, area.h, mc().dim)
-  elseif id == "me" then followMe = true; centreOnMe()
+  elseif id == "me" then followMe = true; centreOnMe(); view.scale = math.min(view.scale, 2)
   elseif id == "labels" then view.labels = not view.labels
-  elseif id == "land" then mc().terrain = (mc().terrain == false); hollow.saveConfig()
+  elseif id == "land" then
+    local T = hollow.terrain
+    local opts = { "Land: " .. (mc().terrain == false and "off (turn on)" or "on (turn off)"), "Import a map file (.hmap)" }
+    if T and T.ov then opts[#opts + 1] = "Remove the imported map" end
+    if T and T.count > 0 then opts[#opts + 1] = "Forget scanned land (" .. T.count .. " chunks)" end
+    local namesOpt = "Names: " .. (view.labels and "on (turn off)" or "off (turn on)")
+    if not btns.labels then opts[#opts + 1] = namesOpt end
+    local i = ui.choose("Land", opts)
+    if i == 1 then mc().terrain = (mc().terrain == false); hollow.saveConfig()
+    elseif i == 2 then importMap()
+    elseif opts[i] == namesOpt then view.labels = not view.labels
+    elseif opts[i] == "Remove the imported map" then T.dropOverview()
+    elseif i and opts[i]:find("^Forget") then T.clear() end
   elseif id == "addwp" then
     local name = ui.prompt("New waypoint", "Name (for example: Stargate, Mine, Outpost):")
     if not name or name == "" then return end
@@ -2540,10 +2585,20 @@ local function act(id)
 end
 
 centreOnMe()
+-- start close enough in to see the land
+if hollow.terrain and hollow.terrain.known() then view.scale = math.min(view.scale, 4) end
 draw()
 while true do
   local e, a, x, y = os.pullEvent()
-  if e == "hollow_map" then
+  if e == "file_transfer" then
+    local ok, files = pcall(function() return a.getFiles() end)
+    for _, f in ipairs(ok and files or {}) do
+      local text = f.readAll()
+      pcall(f.close)
+      importText(text)
+    end
+    draw()
+  elseif e == "hollow_map" then
     if followMe then centreOnMe() end
     draw()
   elseif e == "mouse_click" then
@@ -4469,6 +4524,21 @@ end
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.13.0",
+    summary = "The Map can show everything you've explored: import your Xaero's World Map or JourneyMap map and the land fills in like your minimap.",
+    added = {
+      { "Import your minimap", "Land > Import a map file reads a .hmap file made from Xaero's World Map (tools/xaero.py) or JourneyMap (tools/journeymap.py) on your PC. Drag it onto the pocket's screen while the Map is open, or put it in the pocket's folder. Water, grass, autumn trees, sand, stone, roads and buildings show in colour under the players and waypoints, as far as you've explored." },
+      { "Land menu", "The Land button now opens a menu: turn the land on or off, import a map, remove the imported map, or forget scanned chunks." },
+    },
+    changed = {
+      { "Map zoom", "The Map starts zoomed in when it has land to show, and Me zooms in on you, so the ground is easy to read on the small screen." },
+      { "Land status", "When there's no land, the bottom line says why: no position set, a scanner problem, or nothing scanned or imported yet." },
+      { "Maple leaves", "Maple leaves are red on the Map, like they are in game." },
+      { "Map buttons", "On the pocket the Map's Land button was cut off the toolbar. It fits now, and turning names on and off moved into the Land menu." },
+    },
+    removed = {},
+  },
+  {
     version = "1.12.0",
     summary = "The Map shows the land from above, like a minimap, and HollowOS Pocket now looks and works like a phone.",
     added = {
@@ -5212,7 +5282,7 @@ function M.draw(ui, theme, x0, y0, w, h, view, markers)
   -- the ground, where it's been scanned (view.terrain = lib/terrain.lua's table)
   local ground = {}
   local T = view.terrain
-  if T and T.count > 0 then
+  if T and (T.count > 0 or T.ov) then
     local bgHex = colors.toBlit(theme.bg)
     for row = 0, h - 1 do
       local wz = top + (row + 0.5) * s * ROW
@@ -6419,7 +6489,9 @@ return sha256
 return function(hollow)
 if hollow.terrain then return hollow.terrain end
 
-local T = { chunks = {}, dirty = false, count = 0 }
+local T = { chunks = {}, dirty = false, count = 0, ov = nil }
+-- ov: a coarser map imported from Xaero's World Map or JourneyMap: { res = blocks per cell, dim, tiles = { ["rx,rz"] = string } },
+-- one 512x512-block region per tile, (512/res)^2 colours. Scanned chunks are drawn over it.
 hollow.terrain = T
 local FILE = "/hollow/data/terrain.db"
 local MAX_CHUNKS = 400 -- about 110K on disk at most
@@ -6431,7 +6503,7 @@ local RULES = {
   { "blue_ice", "3" }, { "packed_ice", "3" }, { "ice", "3" },
   { "powder_snow", "0" }, { "snow", "0" },
   { "red_sand", "1" }, { "terracotta", "1" }, { "sandstone", "4" }, { "sand", "4" }, { "end_stone", "4" },
-  { "leaves", "d" }, { "vine", "d" }, { "cactus", "d" }, { "lily_pad", "d" },
+  { "maple_leaves", "e" }, { "leaves", "d" }, { "vine", "d" }, { "cactus", "d" }, { "lily_pad", "d" },
   { "grass_block", "5" }, { "moss", "5" }, { "mycelium", "a" }, { "grass", "5" }, { "fern", "5" }, { "flower", "5" },
   { "farmland", "c" }, { "podzol", "c" }, { "dirt", "c" }, { "mud", "c" }, { "rooted", "c" },
   { "log", "c" }, { "wood", "c" }, { "planks", "c" }, { "stripped", "c" }, { "crop", "5" }, { "wheat", "4" },
@@ -6505,16 +6577,66 @@ local function trim(dim, x, z)
   T.count = MAX_CHUNKS
 end
 
+local function fromOverview(dim, x, z)
+  local ov = T.ov
+  if not ov or (ov.dim or "minecraft:overworld") ~= (dim or "minecraft:overworld") then return nil end
+  local rx, rz = math.floor(x / 512), math.floor(z / 512)
+  local tile = ov.tiles[rx .. "," .. rz]
+  if not tile then return nil end
+  local n = 512 / ov.res
+  local i = math.floor((z - rz * 512) / ov.res) * n + math.floor((x - rx * 512) / ov.res) + 1
+  local ch = tile:sub(i, i)
+  if ch == " " or ch == "" then return nil end
+  return ch
+end
+
 -- The colour at world x, z (nil when unknown)
 function T.at(dim, x, z)
   x, z = math.floor(x), math.floor(z)
   local cx, cz = math.floor(x / 16), math.floor(z / 16)
   local c = T.chunks[key(dim, cx, cz)]
-  if not c then return nil end
-  local i = (z - cz * 16) * 16 + (x - cx * 16) + 1
-  local ch = c:sub(i, i)
-  if ch == " " then return nil end
-  return ch
+  if c then
+    local i = (z - cz * 16) * 16 + (x - cx * 16) + 1
+    local ch = c:sub(i, i)
+    if ch ~= " " then return ch end
+  end
+  return fromOverview(dim, x, z)
+end
+
+function T.known() return T.count > 0 or T.ov ~= nil end
+
+-- Import a map made by tools/journeymap.py (a .hmap file). Returns the number of regions, or nil and why.
+local OVFILE = "/hollow/data/overview.hmap"
+local function decode(rle)
+  local out = {}
+  for ch, n in rle:gmatch("(.)(%d+),") do out[#out + 1] = string.rep(ch, tonumber(n)) end
+  return table.concat(out)
+end
+function T.loadOverview(text, keep)
+  local t = textutils.unserialize(text or "")
+  if type(t) ~= "table" or t.format ~= "hollow-map" or type(t.tiles) ~= "table" then return nil, "That isn't a HollowOS map file (.hmap)" end
+  local tiles, n = {}, 0
+  for k, rle in pairs(t.tiles) do tiles[k] = decode(rle); n = n + 1 end
+  T.ov = { res = t.res or 8, dim = t.dim, tiles = tiles, name = t.name }
+  if keep then
+    local dir = dofile("/hollow/lib/disks.lua").place("data", #text, false) or "/hollow/data"
+    local path = dir .. "/overview.hmap"
+    if hollow.config.map and hollow.config.map.overview and fs.exists(hollow.config.map.overview) then fs.delete(hollow.config.map.overview) end
+    local f = fs.open(path, "w")
+    if f then f.write(text); f.close() end
+    hollow.config.map = hollow.config.map or {}
+    hollow.config.map.overview = path
+    hollow.saveConfig()
+  end
+  os.queueEvent("hollow_map")
+  return n
+end
+function T.dropOverview()
+  local p = hollow.config.map and hollow.config.map.overview
+  if p and fs.exists(p) then fs.delete(p) end
+  if hollow.config.map then hollow.config.map.overview = nil; hollow.saveConfig() end
+  T.ov = nil
+  os.queueEvent("hollow_map")
 end
 
 -- Put columns in: cols = { [x .. "," .. z] = blit colour } in world coordinates.
@@ -6599,6 +6721,11 @@ function T.clear()
 end
 
 T.load()
+do
+  local p = hollow.config.map and hollow.config.map.overview
+  local f = p and fs.open(p, "r")
+  if f then local text = f.readAll(); f.close(); pcall(T.loadOverview, text, false) end
+end
 return T
 end
 ]] },
