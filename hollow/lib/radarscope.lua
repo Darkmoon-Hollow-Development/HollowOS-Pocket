@@ -40,6 +40,15 @@ function scope.draw(x0, y0, w, h, opts)
   -- cross hairs
   for i = -math.floor(rx), math.floor(rx) do if i ~= 0 then put(cx + i, cy, "-", colors.gray) end end
   for i = -math.floor(ry), math.floor(ry) do if i ~= 0 then put(cx, cy + i, "|", colors.gray) end end
+  -- the perimeter ring, if one is set
+  if opts.zone and opts.zone > 0 and opts.zone < range then
+    local k = opts.zone / range
+    local steps = math.max(24, math.floor(rx * k * 8))
+    for s = 0, steps - 1 do
+      local a = s / steps * math.pi * 2
+      put(cx + math.sin(a) * rx * k, cy - math.cos(a) * ry * k, "\7", colors.red)
+    end
+  end
   put(cx, cy - ry, "N", colors.lime)
   put(cx + rx, cy, "E", colors.green); put(cx, cy + ry, "S", colors.green); put(cx - rx, cy, "W", colors.green)
   -- the sweep: the radar's real angle if it has one, or a turning line

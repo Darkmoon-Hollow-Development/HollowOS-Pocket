@@ -918,7 +918,7 @@ return function(env)
         local x, y = ev[3], ev[4]
         if menu then
           if e == "mouse_click" then menuClick(x, y) end
-        elseif toastRect and e == "mouse_click" and ui.hit(toastRect, x, y) then
+        elseif toast and toastRect and e == "mouse_click" and ui.hit(toastRect, x, y) then
           -- a click on the pop-up closes it; anywhere but its x opens Alerts
           local closeX = x >= toastRect.x + toastRect.w - 3 and y == toastRect.y
           toast, toastTimer, toastRect = nil, nil, nil
@@ -980,7 +980,7 @@ return function(env)
         restoreCursor()
 
       elseif e == "timer" and ev[2] == toastTimer then
-        toast, toastTimer = nil, nil
+        toast, toastTimer, toastRect = nil, nil, nil
         if isWin() then wm.redraw() else drawBar() end
         restoreCursor()
 

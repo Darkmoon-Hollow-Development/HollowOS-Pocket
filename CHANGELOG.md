@@ -6,6 +6,27 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.6.0
+
+### Summary
+
+A fix for pop-ups.
+
+### Added
+
+- Nothing.
+
+### Changed
+
+- **Pop-up fix**
+  - After a pop-up closed by itself, taps on that corner of the screen still opened Alerts. Fixed.
+- **Starred addresses**
+  - Stargate addresses starred on the main computer show at the top of the Stargate board in Base.
+
+### Removed
+
+- Nothing.
+
 ## 1.5.0
 
 ### Summary

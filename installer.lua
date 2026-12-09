@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.5.0 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.6.0 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.5.0"
+local VERSION = "1.6.0"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.26.0"
+local VERSION = "1.27.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -617,7 +617,7 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.5.0",
+  version = "1.6.0",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
   apps = { "base", "alerts", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "settings" },
@@ -3343,6 +3343,16 @@ end
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.6.0",
+    summary = "A fix for pop-ups.",
+    added = {},
+    changed = {
+      { "Pop-up fix", "After a pop-up closed by itself, taps on that corner of the screen still opened Alerts. Fixed." },
+      { "Starred addresses", "Stargate addresses starred on the main computer show at the top of the Stargate board in Base." },
+    },
+    removed = {},
+  },
+  {
     version = "1.5.0",
     summary = "More Windows touches: minimise and close buttons on title bars, Alt+Tab, new colour schemes (including Windows blue and Light), wallpapers, and a right-click menu on the desktop.",
     added = {
@@ -4531,6 +4541,15 @@ function scope.draw(x0, y0, w, h, opts)
   -- cross hairs
   for i = -math.floor(rx), math.floor(rx) do if i ~= 0 then put(cx + i, cy, "-", colors.gray) end end
   for i = -math.floor(ry), math.floor(ry) do if i ~= 0 then put(cx, cy + i, "|", colors.gray) end end
+  -- the perimeter ring, if one is set
+  if opts.zone and opts.zone > 0 and opts.zone < range then
+    local k = opts.zone / range
+    local steps = math.max(24, math.floor(rx * k * 8))
+    for s = 0, steps - 1 do
+      local a = s / steps * math.pi * 2
+      put(cx + math.sin(a) * rx * k, cy - math.cos(a) * ry * k, "\7", colors.red)
+    end
+  end
   put(cx, cy - ry, "N", colors.lime)
   put(cx + rx, cy, "E", colors.green); put(cx, cy + ry, "S", colors.green); put(cx - rx, cy, "W", colors.green)
   -- the sweep: the radar's real angle if it has one, or a turning line
@@ -6032,7 +6051,7 @@ return function(env)
         local x, y = ev[3], ev[4]
         if menu then
           if e == "mouse_click" then menuClick(x, y) end
-        elseif toastRect and e == "mouse_click" and ui.hit(toastRect, x, y) then
+        elseif toast and toastRect and e == "mouse_click" and ui.hit(toastRect, x, y) then
           -- a click on the pop-up closes it; anywhere but its x opens Alerts
           local closeX = x >= toastRect.x + toastRect.w - 3 and y == toastRect.y
           toast, toastTimer, toastRect = nil, nil, nil
@@ -6094,7 +6113,7 @@ return function(env)
         restoreCursor()
 
       elseif e == "timer" and ev[2] == toastTimer then
-        toast, toastTimer = nil, nil
+        toast, toastTimer, toastRect = nil, nil, nil
         if isWin() then wm.redraw() else drawBar() end
         restoreCursor()
 

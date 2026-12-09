@@ -1,6 +1,16 @@
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.6.0",
+    summary = "A fix for pop-ups.",
+    added = {},
+    changed = {
+      { "Pop-up fix", "After a pop-up closed by itself, taps on that corner of the screen still opened Alerts. Fixed." },
+      { "Starred addresses", "Stargate addresses starred on the main computer show at the top of the Stargate board in Base." },
+    },
+    removed = {},
+  },
+  {
     version = "1.5.0",
     summary = "More Windows touches: minimise and close buttons on title bars, Alt+Tab, new colour schemes (including Windows blue and Light), wallpapers, and a right-click menu on the desktop.",
     added = {
