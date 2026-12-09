@@ -2,10 +2,10 @@
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.7.1",
+  version = "1.8.0",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
-  apps = { "base", "alerts", "messages", "network", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "settings" },
+  apps = { "base", "quests", "alerts", "messages", "network", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "settings" },
   services = { "Share", "Network", "Timers", "Sounds", "Map", "Updater" },
   extraServices = { "Startapp" },
   defaults = {

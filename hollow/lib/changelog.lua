@@ -1,6 +1,19 @@
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.8.0",
+    summary = "A Quests app for your modpack's Ember's Questing quest book, starting with Chevron Ten.",
+    added = {
+      { "Quests", "Every chapter and quest from the Chevron Ten quest book: descriptions, tasks, rewards and which quests unlock which. Quests show as done, ready, to do or locked." },
+      { "Storage checks", "Item tasks show how many you have in storage, and a quest is marked ready when storage has everything. Advancements, places and kills can't be seen from a computer, so you tick those with Done." },
+      { "Shared progress", "Ticking a quest tells every computer on your network that uses the same book, so a team shares one quest log." },
+      { "Next quest", "Jumps to the next quest you can do in the chapter (ready ones first)." },
+      { "Other books", "Quests > Book can point at any quest book made with HollowOS's tools/questbook.py." },
+    },
+    changed = {},
+    removed = {},
+  },
+  {
     version = "1.7.1",
     summary = "Updates need much less disk space.",
     added = {},

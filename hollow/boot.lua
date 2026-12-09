@@ -2,7 +2,7 @@
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.28.1"
+local VERSION = "1.29.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -83,7 +83,7 @@ local ROLES = {
   -- users: everything except changing the computer itself
   user = { settings = false, terminal = false, lua = false, automation = false, monitors = false, devices = false, redstone = false, network = false, store = false },
   -- guests: only harmless apps
-  guest = { map = true, world = true, todo = true, images = true, hollywood = true, chat = true, calculator = true, timers = true, whatsnew = true, alerts = true, notes = true, browser = true, messages = true },
+  guest = { map = true, world = true, todo = true, images = true, hollywood = true, chat = true, calculator = true, timers = true, whatsnew = true, alerts = true, notes = true, browser = true, messages = true, quests = true },
 }
 local current = { name = nil, role = "admin" } -- name nil: the owner (config.user, set during setup)
 
@@ -426,6 +426,7 @@ local apps = {
   { id = "notes",     name = "Notes",     icon = "N:", bg = colors.white,     fg = colors.purple },
   { id = "whatsnew",  name = "Changes",   icon = "*!", bg = colors.magenta, fg = colors.white },
   { id = "alerts",    name = "Alerts",    icon = "\4", bg = colors.yellow,    fg = colors.black },
+  { id = "quests",    name = "Quests",    icon = "!?", bg = colors.orange,    fg = colors.black },
   { id = "messages",  name = "Messages",  icon = "@>", bg = colors.cyan,      fg = colors.black },
   { id = "network",   name = "Network",   icon = "<>", bg = colors.blue,      fg = colors.white },
   { id = "store",     name = "App Store", icon = "+$", bg = colors.green,     fg = colors.black },

@@ -88,6 +88,11 @@ function net.markRead()
   if changed then save(); os.queueEvent("hollow_messages") end
 end
 
+-- Quest progress: shared with every computer on the network that uses the same quest book
+function net.quest(book, chapterId, questId, done)
+  return send(nil, { type = "quest", book = book, chapter = chapterId, quest = questId, done = done and true or false, user = me() })
+end
+
 function net.deleteAll(which)
   if which == "inbox" then net.inbox = {} else net.outbox = {} end
   save()
@@ -100,6 +105,13 @@ local function onMessage(id, m)
     net.peers[id] = { id = id, label = tostring(m.label or id), user = m.user, version = m.version, edition = m.edition,
       pocket = m.pocket, uptime = m.uptime, locked = m.locked, seen = os.clock() }
     os.queueEvent("hollow_network")
+  elseif m.type == "quest" and type(m.book) == "string" and type(m.quest) == "string" then
+    local ok, qb = pcall(function() return dofile("/hollow/lib/questbook.lua")(hollow) end)
+    if ok and qb then
+      local was = qb.isDone(m.chapter, m.quest)
+      qb.remote(m.book, m.chapter, m.quest, m.done)
+      if m.done and not was then hollow.notify(tostring(m.user or "Someone") .. " finished a quest", 3) end
+    end
   elseif m.type == "hello?" then
     hello()
   elseif m.type == "cmd" then

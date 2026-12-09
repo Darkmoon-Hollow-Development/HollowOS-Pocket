@@ -1,0 +1,241 @@
+-- HollowOS Quests: your modpack's quest book (Ember's Questing) with progress.
+-- Item tasks are checked against your storage; tick the rest when you've done them in game.
+-- Progress is shared with the other computers on your network.
+local ui, theme, cfg = hollow.ui, hollow.theme, hollow.config
+local qb = dofile("/hollow/lib/questbook.lua")(hollow)
+local qc = cfg.quests
+
+local view = "chapters" -- "chapters", "quests" or "quest"
+local chapterId = qc.chapter
+local quest = nil
+local sel, scroll = 1, 0
+local rows, btns = {}, {}
+local loading = nil
+
+local MARK = { done = "\251", ready = "!", open = "\7", locked = "-" }
+local function markCol(s)
+  return ({ done = theme.ok, ready = colors.yellow, open = theme.moon, locked = theme.dim })[s]
+end
+
+local function bar(x, y, w, f, col)
+  ui.fill(x, y, w, 1, theme.panel)
+  ui.fill(x, y, math.floor(w * math.max(0, math.min(1, f)) + 0.5), 1, col or theme.ok)
+end
+
+local function draw()
+  local w, h = term.getSize()
+  ui.clear(theme.bg)
+  rows, btns = {}, {}
+  local book = qb.index
+  if loading then
+    ui.header("Quests")
+    ui.text(2, 3, loading, theme.dim, theme.bg)
+    return
+  end
+  if not book then
+    ui.header("Quests")
+    for i, l in ipairs(ui.wrap(qb.err or "No quest book loaded.", w - 3)) do ui.text(2, 2 + i, l, theme.err, theme.bg) end
+    ui.fill(1, h, w, 1, theme.panel)
+    btns = ui.buttonRow(2, h, { { id = "reload", label = "Try again" }, { id = "book", label = "Book", bg = theme.bar, fg = theme.text } }, w)
+    return
+  end
+
+  if view == "chapters" then
+    local done, all = qb.total()
+    ui.header(book.title or "Quests", done .. "/" .. all)
+    bar(2, 2, w - 2, all > 0 and done / all or 0)
+    local per = h - 3
+    sel = math.max(1, math.min(sel, #book.chapters))
+    if sel <= scroll then scroll = sel - 1 elseif sel > scroll + per then scroll = sel - per end
+    for i = 1, per do
+      local c = book.chapters[i + scroll]
+      if not c then break end
+      local y = 2 + i
+      local on = sel == i + scroll
+      local bg = on and theme.accent or theme.bg
+      ui.fill(1, y, w, 1, bg)
+      local d = math.min(c.count or 0, qb.doneCount(c.id))
+      local right = d .. "/" .. (c.count or 0)
+      local full = d >= (c.count or 0) and (c.count or 0) > 0
+      ui.text(2, y, full and "\251" or " ", theme.ok, bg)
+      ui.text(4, y, ui.trunc(c.title, w - #right - 15), on and theme.onAccent or theme.text, bg)
+      -- a little progress bar per chapter
+      local bw = 8
+      local bx = w - #right - bw - 1
+      if bx > 20 then
+        ui.fill(bx, y, bw, 1, on and theme.bar or theme.panel)
+        ui.fill(bx, y, math.floor(bw * (c.count > 0 and d / c.count or 0) + 0.5), 1, theme.ok)
+      end
+      ui.text(w - #right, y, right, on and theme.onAccent or theme.dim, bg)
+      rows[#rows + 1] = { idx = i + scroll, x = 1, y = y, w = w, h = 1 }
+    end
+    ui.fill(1, h, w, 1, theme.panel)
+    btns = ui.buttonRow(2, h, { { id = "open", label = "Open" }, { id = "book", label = "Book", bg = theme.bar, fg = theme.text },
+      { id = "reload", label = "Refresh", bg = theme.bar, fg = theme.text } }, w)
+
+  elseif view == "quests" then
+    local c = qb.chapters[chapterId]
+    local list = {}
+    for _, q in ipairs(c.quests) do
+      if not (qc.hideDone and qb.isDone(q.chapter, q.id)) then list[#list + 1] = q end
+    end
+    ui.header(c.title, qb.doneCount(chapterId) .. "/" .. #c.quests)
+    local per = h - 2
+    sel = math.max(1, math.min(sel, math.max(1, #list)))
+    if sel <= scroll then scroll = sel - 1 elseif sel > scroll + per then scroll = sel - per end
+    if #list == 0 then ui.text(2, 3, "Every quest here is done.", theme.ok, theme.bg) end
+    for i = 1, per do
+      local q = list[i + scroll]
+      if not q then break end
+      local y = 1 + i
+      local on = sel == i + scroll
+      local bg = on and theme.accent or theme.bg
+      local s = qb.status(q)
+      ui.fill(1, y, w, 1, bg)
+      ui.text(2, y, MARK[s], markCol(s), bg)
+      local tag = (s == "ready" and "ready") or (q.optional and "optional") or ""
+      ui.text(4, y, ui.trunc(q.title, w - #tag - 6), (s == "locked" or s == "done") and (on and theme.onAccent or theme.dim) or (on and theme.onAccent or theme.text), bg)
+      if #tag > 0 then ui.text(w - #tag, y, tag, s == "ready" and colors.yellow or theme.dim, bg) end
+      rows[#rows + 1] = { q = q, idx = i + scroll, x = 1, y = y, w = w, h = 1 }
+    end
+    ui.fill(1, h, w, 1, theme.panel)
+    btns = ui.buttonRow(2, h, { { id = "back", label = "Chapters" }, { id = "next", label = "Next quest", bg = theme.bar, fg = theme.text },
+      { id = "hide", label = qc.hideDone and "Show done" or "Hide done", bg = theme.bar, fg = theme.text } }, w)
+
+  elseif view == "quest" and quest then
+    local q = quest
+    local s = qb.status(q)
+    ui.header(q.title, ({ done = "done", ready = "ready to hand in", open = "to do", locked = "locked" })[s])
+    local y = 3
+    local function line(t, col)
+      for _, l in ipairs(ui.wrap(t, w - 3)) do
+        if y < h - 1 then ui.text(2, y, l, col or theme.text, theme.bg) end
+        y = y + 1
+      end
+    end
+    for _, d in ipairs(q.desc or {}) do if d == "" then y = y + 1 else line(d, theme.text) end end
+    y = y + 1
+    if y < h - 1 then ui.text(2, y, "Tasks", theme.moon, theme.bg) end
+    y = y + 1
+    for _, t in ipairs(q.tasks or {}) do
+      local txt, ok = qb.task(t)
+      local m = ok == true and "\251 " or (ok == false and "- " or "  ")
+      line(m .. txt, ok == true and theme.ok or theme.text)
+    end
+    if #(q.rewards or {}) > 0 and y < h - 2 then
+      y = y + 1
+      local rw = {}
+      for _, r in ipairs(q.rewards) do rw[#rw + 1] = qb.reward(r) end
+      line("Rewards: " .. table.concat(rw, ", "), colors.yellow)
+    end
+    if s == "locked" then
+      local need = {}
+      for _, d in ipairs(q.deps or {}) do if not qb.doneAnywhere(d) then need[#need + 1] = (qb.chapters[chapterId].byId[d] or {}).title or d end end
+      if #need > 0 and y < h - 1 then line("Needs: " .. table.concat(need, ", "), theme.dim) end
+    end
+    ui.fill(1, h, w, 1, theme.panel)
+    local items = { { id = "back", label = "Back" } }
+    if s == "done" then items[#items + 1] = { id = "undo", label = "Not done", bg = theme.bar, fg = theme.text }
+    else items[#items + 1] = { id = "done", label = "Done", bg = theme.ok, fg = colors.black } end
+    btns = ui.buttonRow(2, h, items, w)
+  end
+end
+
+local function busy(text)
+  loading = text
+  draw()
+end
+
+local function openChapter(id)
+  busy("Opening the chapter...")
+  local c = qb.chapter(id)
+  loading = nil
+  if c then
+    chapterId = id
+    qc.chapter = id
+    hollow.saveConfig()
+    view, sel, scroll = "quests", 1, 0
+    -- start at the first quest that isn't done
+    local list = {}
+    for _, q in ipairs(c.quests) do if not (qc.hideDone and qb.isDone(q.chapter, q.id)) then list[#list + 1] = q end end
+    for i, q in ipairs(list) do
+      local s = qb.status(q)
+      if s == "ready" or s == "open" then sel = i; break end
+    end
+  else
+    ui.alert("Quests", qb.err or "Couldn't open that chapter.")
+  end
+end
+
+local function act(id)
+  if id == "reload" then busy("Downloading the quest book..."); qb.loadIndex(true); loading = nil
+  elseif id == "book" then
+    local i = ui.choose("Quest book", { "Chevron Ten (Darkmoon Hollow)", "Another book (web address)" })
+    if i == 1 then qb.setBook(qb.DEFAULT)
+    elseif i == 2 then
+      local u = ui.prompt("Quest book", "The web folder with the book's index.lua (made by HollowOS's tools/questbook.py):", qc.url)
+      if not u or u == "" then return end
+      qb.setBook(u)
+    else return end
+    busy("Downloading the quest book..."); qb.loadIndex(true); loading = nil
+    view, sel, scroll = "chapters", 1, 0
+  elseif id == "open" then
+    local c = qb.index and qb.index.chapters[sel]
+    if c then openChapter(c.id) end
+  elseif id == "back" then
+    if view == "quest" then view = "quests" else view = "chapters"; sel = 1; scroll = 0
+      for i, c in ipairs(qb.index.chapters) do if c.id == chapterId then sel = i end end
+    end
+  elseif id == "hide" then qc.hideDone = not qc.hideDone or nil; hollow.saveConfig(); sel = 1; scroll = 0
+  elseif id == "next" then
+    local nx = qb.next(chapterId, 1)[1]
+    if nx then quest = nx; view = "quest" else hollow.notify("Nothing else to do in this chapter right now", 3) end
+  elseif id == "done" and quest then
+    if qb.status(quest) == "locked" and not ui.confirm("Locked", "This quest's earlier quests aren't ticked yet. Mark it done anyway?", "Done") then return end
+    qb.setDone(quest.chapter, quest.id, true)
+    hollow.notify("Quest done: " .. quest.title, 3)
+    view = "quests"
+  elseif id == "undo" and quest then
+    qb.setDone(quest.chapter, quest.id, false)
+  end
+end
+
+busy("Downloading the quest book...")
+qb.loadIndex()
+loading = nil
+draw()
+local timer = os.startTimer(10)
+while true do
+  local e, a, x, y = os.pullEvent()
+  if e == "hollow_quests" or e == "term_resize" or e == "hollow_storage" then draw()
+  elseif e == "timer" and a == timer then timer = os.startTimer(10); draw()
+  elseif e == "mouse_click" then
+    local id = ui.hitAny(btns, x, y)
+    if id then act(id)
+    else
+      for _, r in ipairs(rows) do
+        if ui.hit(r, x, y) then
+          if view == "chapters" then
+            if sel == r.idx then act("open") else sel = r.idx end
+          elseif view == "quests" then
+            quest = r.q; view = "quest"
+          end
+        end
+      end
+    end
+    draw()
+  elseif e == "mouse_scroll" then sel = sel + a; draw()
+  elseif e == "key" then
+    if a == keys.down then sel = sel + 1
+    elseif a == keys.up then sel = math.max(1, sel - 1)
+    elseif a == keys.enter then
+      if view == "chapters" then act("open")
+      elseif view == "quests" then
+        local list = {}
+        for _, q in ipairs(qb.chapters[chapterId].quests) do if not (qc.hideDone and qb.isDone(q.chapter, q.id)) then list[#list + 1] = q end end
+        if list[sel] then quest = list[sel]; view = "quest" end
+      end
+    elseif a == keys.backspace then act("back") end
+    draw()
+  end
+end
