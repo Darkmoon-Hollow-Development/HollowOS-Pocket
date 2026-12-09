@@ -231,6 +231,9 @@ return function(env)
       local n = #rd.list
       add("Radar " .. n, n > 0 and colors.black or theme.text, n > 0 and colors.lime or theme.panel, "radar")
     end
+    if (hollow.questsReady or 0) > 0 then
+      add("Quests: " .. hollow.questsReady .. " ready", colors.black, colors.yellow, "quests")
+    end
     local tm = hollow.timers
     if tm and tm.list then
       local n = 0

@@ -112,6 +112,58 @@ function qb.total()
   return done, all
 end
 
+-- Pins: quests you're keeping an eye on, as "chapter/quest" ------------------------
+qc.pins = qc.pins or {}
+local function pinSet()
+  qc.pins[key()] = qc.pins[key()] or {}
+  return qc.pins[key()]
+end
+function qb.isPinned(q) return pinSet()[q.chapter .. "/" .. q.id] == true end
+function qb.togglePin(q)
+  local set, k = pinSet(), q.chapter .. "/" .. q.id
+  set[k] = (not set[k]) or nil
+  hollow.saveConfig()
+  os.queueEvent("hollow_quests")
+end
+-- pinned quests (loads their chapters); done ones drop off the end
+function qb.pinned()
+  local out = {}
+  for k in pairs(pinSet()) do
+    local ch, id = k:match("^([^/]+)/(.+)$")
+    local c = ch and qb.chapter(ch)
+    if c and c.byId[id] then out[#out + 1] = c.byId[id] end
+  end
+  table.sort(out, function(a, b)
+    local da, db = qb.isDone(a.chapter, a.id), qb.isDone(b.chapter, b.id)
+    if da ~= db then return db end
+    return a.title < b.title
+  end)
+  return out
+end
+
+-- Every chapter (downloads the ones not loaded yet; tick(i, n) shows progress)
+function qb.loadAll(tick)
+  for i, c in ipairs((qb.index and qb.index.chapters) or {}) do
+    if tick then tick(i, #qb.index.chapters) end
+    qb.chapter(c.id)
+  end
+end
+
+-- Quests whose title, description or task items mention the text
+function qb.find(text)
+  text = text:lower()
+  local out = {}
+  for _, c in ipairs((qb.index and qb.index.chapters) or {}) do
+    local ch = qb.chapters[c.id]
+    for _, q in ipairs(ch and ch.quests or {}) do
+      local hay = q.title:lower() .. " " .. table.concat(q.desc or {}, " "):lower()
+      for _, t in ipairs(q.tasks or {}) do hay = hay .. " " .. tostring(t.item or t.block or t.entity or t.adv or ""):lower() end
+      if hay:find(text, 1, true) then out[#out + 1] = q end
+    end
+  end
+  return out
+end
+
 -- Import from Ember's Questing ---------------------------------------------------
 -- The mod keeps everyone's progress in the world's data/embersquesting_progress.dat (gzip + NBT).
 -- HollowOS can read a copy of that file: dragged onto the computer's screen, or put in its folder.

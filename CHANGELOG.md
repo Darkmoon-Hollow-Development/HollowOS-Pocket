@@ -6,6 +6,30 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.9.0
+
+### Summary
+
+Quests gets pins, search, and Settings shows your disk space with a clean-up.
+
+### Added
+
+- **Pinned quests**
+  - Pin a quest from its page. Pinned quests get their own list at the top of Quests, with a * next to them everywhere.
+- **Search**
+  - Quests > Search finds quests by words in their title or description, or by an item they need (like iron or omnitrix), across every chapter.
+- **Disk space**
+  - Settings > Disk space shows how much room is left (in orange when it's low), clears an old update backup and leftovers, and lists the biggest files so you can delete pictures, programs and store apps you don't need. HollowOS's own files are kept.
+
+### Changed
+
+- **Quest pages**
+  - "Needs" names the earlier quests even when they're in another chapter.
+
+### Removed
+
+- Nothing.
+
 ## 1.8.2
 
 ### Summary

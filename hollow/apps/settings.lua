@@ -25,6 +25,7 @@ local function draw()
   local scLabel = "Darkmoon Hollow"
   for _, sc in ipairs(theme.schemes) do if sc.id == theme.schemeId then scLabel = sc.label end end
   item("scheme", "Colours", scLabel)
+  item("disk", "Disk space", math.floor(fs.getFreeSpace("/") / 1024) .. "K free", fs.getFreeSpace("/") < 120000 and theme.warn or nil)
   item("layout", "Layout", cfg.layout == "classic" and "Classic" or "Windows")
   item("label", "Computer name", os.getComputerLabel() or "(none)")
   item("user", "Username", cfg.user or "-")
@@ -153,8 +154,62 @@ local function backupMenu()
   end
 end
 
+-- every file, biggest first (not /rom)
+local function bigFiles()
+  local out = {}
+  local function walk(p)
+    for _, n in ipairs(fs.list(p)) do
+      local f = fs.combine(p, n)
+      if f ~= "rom" and not f:match("^rom/") then
+        if fs.isDir(f) then walk(f) else out[#out + 1] = { path = "/" .. f, size = fs.getSize(f) } end
+      end
+    end
+  end
+  walk("")
+  table.sort(out, function(a, b) return a.size > b.size end)
+  return out
+end
+
+-- files HollowOS can do without
+local function spare(p)
+  return not p:match("^/hollow/") or p:match("^/hollow/store/") or p == "/hollow/data/wallpaper.dat"
+    or p:match("^/hollow/%.backup/") or p:match("^/hollow/%.update/")
+end
+
+local function disk()
+  local free = fs.getFreeSpace("/")
+  local used = 0
+  for _, f in ipairs(bigFiles()) do used = used + f.size end
+  local i = ui.choose(math.floor(used / 1024) .. "K used, " .. math.floor(free / 1024) .. "K free", {
+    "Clean up: old update backup and leftovers", "Biggest files" })
+  if i == 1 then
+    local before = fs.getFreeSpace("/")
+    for _, p in ipairs({ "/hollow/.backup", "/hollow/.update" }) do if fs.exists(p) then fs.delete(p) end end
+    ui.alert("Clean up", "Freed " .. math.floor((fs.getFreeSpace("/") - before) / 1024) .. "K.")
+  elseif i == 2 then
+    while true do
+      local list = bigFiles()
+      local opts, files = {}, {}
+      for k = 1, math.min(12, #list) do
+        local f = list[k]
+        opts[#opts + 1] = math.ceil(f.size / 1024) .. "K  " .. f.path .. (spare(f.path) and "" or "  (HollowOS)")
+        files[#files + 1] = f
+      end
+      local j = ui.choose("Biggest files (pick one to delete it)", opts)
+      if not j then break end
+      local f = files[j]
+      if not spare(f.path) then ui.alert("Disk space", f.path .. " is part of HollowOS, so it stays.")
+      elseif ui.confirm("Delete", "Delete " .. f.path .. "? It can't be brought back.", "Delete", true) then
+        fs.delete(f.path)
+        if f.path == "/hollow/data/wallpaper.dat" then cfg.wallpaper = nil; hollow.saveConfig(); os.queueEvent("hollow_wallpaper") end
+      end
+    end
+  end
+end
+
 local function act(id)
-  if id == "scheme" then
+  if id == "disk" then disk()
+  elseif id == "scheme" then
     local opts = {}
     for i, sc in ipairs(theme.schemes) do opts[i] = sc.label end
     local i = ui.choose("Colours", opts)

@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.8.2 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.9.0 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.8.2"
+local VERSION = "1.9.0"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.29.2"
+local VERSION = "1.30.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -606,6 +606,7 @@ local function main()
       { title = "Timers", path = svc .. "timers.lua" },
       { title = "Sounds", path = svc .. "sounds.lua" },
       { title = "Radar", path = svc .. "radar.lua" },
+      { title = "Quests", path = svc .. "quests.lua" },
       { title = "Turtle", path = svc .. "turtleagent.lua" },
       { title = "Updater", path = svc .. "updater.lua" },
    }),
@@ -640,7 +641,7 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.8.2",
+  version = "1.9.0",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
   apps = { "base", "quests", "alerts", "messages", "network", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "settings" },
@@ -2851,6 +2852,7 @@ local qb = dofile("/hollow/lib/questbook.lua")(hollow)
 local qc = cfg.quests
 
 local view = "chapters" -- "chapters", "quests" or "quest"
+local special = nil      -- instead of a chapter: { title = ..., list = {...} } (Pinned, or search results)
 local chapterId = qc.chapter
 local quest = nil
 local sel, scroll = 1, 0
@@ -2889,16 +2891,29 @@ local function draw()
     local done, all = qb.total()
     ui.header(book.title or "Quests", done .. "/" .. all)
     bar(2, 2, w - 2, all > 0 and done / all or 0)
+    -- the chapter list, with "Pinned" first when anything is pinned
+    local entries = {}
+    local nPins = 0
+    for _ in pairs((qc.pins or {})[qc.url] or {}) do nPins = nPins + 1 end
+    if nPins > 0 then entries[1] = { pinned = true, title = "Pinned quests", count = nPins } end
+    for _, c in ipairs(book.chapters) do entries[#entries + 1] = c end
     local per = h - 3
-    sel = math.max(1, math.min(sel, #book.chapters))
+    sel = math.max(1, math.min(sel, #entries))
     if sel <= scroll then scroll = sel - 1 elseif sel > scroll + per then scroll = sel - per end
     for i = 1, per do
-      local c = book.chapters[i + scroll]
+      local c = entries[i + scroll]
       if not c then break end
       local y = 2 + i
       local on = sel == i + scroll
       local bg = on and theme.accent or theme.bg
       ui.fill(1, y, w, 1, bg)
+      if c.pinned then
+        ui.text(2, y, "*", colors.yellow, bg)
+        ui.text(4, y, c.title, on and theme.onAccent or colors.yellow, bg)
+        local r = tostring(c.count)
+        ui.text(w - #r, y, r, on and theme.onAccent or theme.dim, bg)
+        rows[#rows + 1] = { idx = i + scroll, x = 1, y = y, w = w, h = 1 }
+      else
       local d = math.min(c.count or 0, qb.doneCount(c.id))
       local right = d .. "/" .. (c.count or 0)
       local full = d >= (c.count or 0) and (c.count or 0) > 0
@@ -2913,19 +2928,21 @@ local function draw()
       end
       ui.text(w - #right, y, right, on and theme.onAccent or theme.dim, bg)
       rows[#rows + 1] = { idx = i + scroll, x = 1, y = y, w = w, h = 1 }
+      end
     end
     ui.fill(1, h, w, 1, theme.panel)
-    btns = ui.buttonRow(2, h, { { id = "open", label = "Open" }, { id = "import", label = "Import", bg = theme.bar, fg = theme.text },
+    btns = ui.buttonRow(2, h, { { id = "open", label = "Open" }, { id = "search", label = "Search", bg = theme.bar, fg = theme.text }, { id = "import", label = "Import", bg = theme.bar, fg = theme.text },
       { id = "book", label = "Book", bg = theme.bar, fg = theme.text },
       { id = "reload", label = "Refresh", bg = theme.bar, fg = theme.text } }, w)
 
   elseif view == "quests" then
-    local c = qb.chapters[chapterId]
+    local c = special or qb.chapters[chapterId]
     local list = {}
-    for _, q in ipairs(c.quests) do
+    for _, q in ipairs(special and special.list or c.quests) do
       if not (qc.hideDone and qb.isDone(q.chapter, q.id)) then list[#list + 1] = q end
     end
-    ui.header(c.title, qb.doneCount(chapterId) .. "/" .. #c.quests)
+    if special then ui.header(special.title, #special.list .. (#special.list == 1 and " quest" or " quests"))
+    else ui.header(c.title, qb.doneCount(chapterId) .. "/" .. #c.quests) end
     local per = h - 2
     sel = math.max(1, math.min(sel, math.max(1, #list)))
     if sel <= scroll then scroll = sel - 1 elseif sel > scroll + per then scroll = sel - per end
@@ -2940,13 +2957,20 @@ local function draw()
       ui.fill(1, y, w, 1, bg)
       ui.text(2, y, MARK[s], markCol(s), bg)
       local tag = (s == "ready" and "ready") or (q.optional and "optional") or ""
+      if special and qb.index then
+        for _, ic in ipairs(qb.index.chapters) do if ic.id == q.chapter then tag = ui.trunc(ic.title, 16) end end
+        if s == "ready" then tag = "ready" end
+      end
+      if qb.isPinned(q) then ui.text(1, y, "*", colors.yellow, bg) end
       ui.text(4, y, ui.trunc(q.title, w - #tag - 6), (s == "locked" or s == "done") and (on and theme.onAccent or theme.dim) or (on and theme.onAccent or theme.text), bg)
       if #tag > 0 then ui.text(w - #tag, y, tag, s == "ready" and colors.yellow or theme.dim, bg) end
       rows[#rows + 1] = { q = q, idx = i + scroll, x = 1, y = y, w = w, h = 1 }
     end
     ui.fill(1, h, w, 1, theme.panel)
-    btns = ui.buttonRow(2, h, { { id = "back", label = "Chapters" }, { id = "next", label = "Next quest", bg = theme.bar, fg = theme.text },
-      { id = "hide", label = qc.hideDone and "Show done" or "Hide done", bg = theme.bar, fg = theme.text } }, w)
+    local items = { { id = "back", label = "Chapters" } }
+    if not special then items[#items + 1] = { id = "next", label = "Next quest", bg = theme.bar, fg = theme.text } end
+    items[#items + 1] = { id = "hide", label = qc.hideDone and "Show done" or "Hide done", bg = theme.bar, fg = theme.text }
+    btns = ui.buttonRow(2, h, items, w)
 
   elseif view == "quest" and quest then
     local q = quest
@@ -2976,13 +3000,15 @@ local function draw()
     end
     if s == "locked" then
       local need = {}
-      for _, d in ipairs(q.deps or {}) do if not qb.doneAnywhere(d) then need[#need + 1] = (qb.chapters[chapterId].byId[d] or {}).title or d end end
+      local byId = (qb.chapters[q.chapter] or {}).byId or {}
+      for _, d in ipairs(q.deps or {}) do if not qb.doneAnywhere(d) then need[#need + 1] = (byId[d] or {}).title or d end end
       if #need > 0 and y < h - 1 then line("Needs: " .. table.concat(need, ", "), theme.dim) end
     end
     ui.fill(1, h, w, 1, theme.panel)
     local items = { { id = "back", label = "Back" } }
     if s == "done" then items[#items + 1] = { id = "undo", label = "Not done", bg = theme.bar, fg = theme.text }
     else items[#items + 1] = { id = "done", label = "Done", bg = theme.ok, fg = colors.black } end
+    items[#items + 1] = { id = "pin", label = qb.isPinned(q) and "Unpin" or "Pin", bg = theme.bar, fg = colors.yellow }
     btns = ui.buttonRow(2, h, items, w)
   end
 end
@@ -3068,10 +3094,32 @@ local function act(id)
     busy("Downloading the quest book..."); qb.loadIndex(true); loading = nil
     view, sel, scroll = "chapters", 1, 0
   elseif id == "open" then
-    local c = qb.index and qb.index.chapters[sel]
+    local nPins = 0
+    for _ in pairs((qc.pins or {})[qc.url] or {}) do nPins = nPins + 1 end
+    local idx = sel - (nPins > 0 and 1 or 0)
+    if nPins > 0 and sel == 1 then
+      busy("Opening pinned quests...")
+      special = { title = "Pinned quests", list = qb.pinned() }
+      loading = nil
+      view, sel, scroll = "quests", 1, 0
+      return
+    end
+    special = nil
+    local c = qb.index and qb.index.chapters[idx]
     if c then openChapter(c.id) end
+  elseif id == "search" then
+    local t = ui.prompt("Search quests", "Words in a quest's title or description, or an item (like iron or omnitrix):", "")
+    if not t or t == "" then return end
+    qb.loadAll(function(i, n) busy("Loading chapters " .. i .. "/" .. n .. "...") end)
+    loading = nil
+    special = { title = "\"" .. t .. "\"", list = qb.find(t) }
+    view, sel, scroll = "quests", 1, 0
+    if #special.list == 0 then hollow.notify("No quests mention " .. t, 3) end
+  elseif id == "pin" and quest then
+    qb.togglePin(quest)
+    hollow.notify(qb.isPinned(quest) and "Pinned: you'll get a pop-up when it's ready" or "Unpinned", 3)
   elseif id == "back" then
-    if view == "quest" then view = "quests" else view = "chapters"; sel = 1; scroll = 0
+    if view == "quest" then view = "quests" else view = "chapters"; sel = 1; scroll = 0; special = nil
       for i, c in ipairs(qb.index.chapters) do if c.id == chapterId then sel = i end end
     end
   elseif id == "hide" then qc.hideDone = not qc.hideDone or nil; hollow.saveConfig(); sel = 1; scroll = 0
@@ -3116,6 +3164,7 @@ while true do
             if sel == r.idx then act("open") else sel = r.idx end
           elseif view == "quests" then
             quest = r.q; view = "quest"
+            if not special then chapterId = r.q.chapter end
           end
         end
       end
@@ -3129,7 +3178,7 @@ while true do
       if view == "chapters" then act("open")
       elseif view == "quests" then
         local list = {}
-        for _, q in ipairs(qb.chapters[chapterId].quests) do if not (qc.hideDone and qb.isDone(q.chapter, q.id)) then list[#list + 1] = q end end
+        for _, q in ipairs(special and special.list or qb.chapters[chapterId].quests) do if not (qc.hideDone and qb.isDone(q.chapter, q.id)) then list[#list + 1] = q end end
         if list[sel] then quest = list[sel]; view = "quest" end
       end
     elseif a == keys.backspace then act("back") end
@@ -3165,6 +3214,7 @@ local function draw()
   local scLabel = "Darkmoon Hollow"
   for _, sc in ipairs(theme.schemes) do if sc.id == theme.schemeId then scLabel = sc.label end end
   item("scheme", "Colours", scLabel)
+  item("disk", "Disk space", math.floor(fs.getFreeSpace("/") / 1024) .. "K free", fs.getFreeSpace("/") < 120000 and theme.warn or nil)
   item("layout", "Layout", cfg.layout == "classic" and "Classic" or "Windows")
   item("label", "Computer name", os.getComputerLabel() or "(none)")
   item("user", "Username", cfg.user or "-")
@@ -3293,8 +3343,62 @@ local function backupMenu()
   end
 end
 
+-- every file, biggest first (not /rom)
+local function bigFiles()
+  local out = {}
+  local function walk(p)
+    for _, n in ipairs(fs.list(p)) do
+      local f = fs.combine(p, n)
+      if f ~= "rom" and not f:match("^rom/") then
+        if fs.isDir(f) then walk(f) else out[#out + 1] = { path = "/" .. f, size = fs.getSize(f) } end
+      end
+    end
+  end
+  walk("")
+  table.sort(out, function(a, b) return a.size > b.size end)
+  return out
+end
+
+-- files HollowOS can do without
+local function spare(p)
+  return not p:match("^/hollow/") or p:match("^/hollow/store/") or p == "/hollow/data/wallpaper.dat"
+    or p:match("^/hollow/%.backup/") or p:match("^/hollow/%.update/")
+end
+
+local function disk()
+  local free = fs.getFreeSpace("/")
+  local used = 0
+  for _, f in ipairs(bigFiles()) do used = used + f.size end
+  local i = ui.choose(math.floor(used / 1024) .. "K used, " .. math.floor(free / 1024) .. "K free", {
+    "Clean up: old update backup and leftovers", "Biggest files" })
+  if i == 1 then
+    local before = fs.getFreeSpace("/")
+    for _, p in ipairs({ "/hollow/.backup", "/hollow/.update" }) do if fs.exists(p) then fs.delete(p) end end
+    ui.alert("Clean up", "Freed " .. math.floor((fs.getFreeSpace("/") - before) / 1024) .. "K.")
+  elseif i == 2 then
+    while true do
+      local list = bigFiles()
+      local opts, files = {}, {}
+      for k = 1, math.min(12, #list) do
+        local f = list[k]
+        opts[#opts + 1] = math.ceil(f.size / 1024) .. "K  " .. f.path .. (spare(f.path) and "" or "  (HollowOS)")
+        files[#files + 1] = f
+      end
+      local j = ui.choose("Biggest files (pick one to delete it)", opts)
+      if not j then break end
+      local f = files[j]
+      if not spare(f.path) then ui.alert("Disk space", f.path .. " is part of HollowOS, so it stays.")
+      elseif ui.confirm("Delete", "Delete " .. f.path .. "? It can't be brought back.", "Delete", true) then
+        fs.delete(f.path)
+        if f.path == "/hollow/data/wallpaper.dat" then cfg.wallpaper = nil; hollow.saveConfig(); os.queueEvent("hollow_wallpaper") end
+      end
+    end
+  end
+end
+
 local function act(id)
-  if id == "scheme" then
+  if id == "disk" then disk()
+  elseif id == "scheme" then
     local opts = {}
     for i, sc in ipairs(theme.schemes) do opts[i] = sc.label end
     local i = ui.choose("Colours", opts)
@@ -4077,6 +4181,19 @@ end
   { path = "hollow/lib/changelog.lua", data = [[
 -- HollowOS Pocket changelog, newest first.
 return {
+  {
+    version = "1.9.0",
+    summary = "Quests gets pins, search, and Settings shows your disk space with a clean-up.",
+    added = {
+      { "Pinned quests", "Pin a quest from its page. Pinned quests get their own list at the top of Quests, with a * next to them everywhere." },
+      { "Search", "Quests > Search finds quests by words in their title or description, or by an item they need (like iron or omnitrix), across every chapter." },
+      { "Disk space", "Settings > Disk space shows how much room is left (in orange when it's low), clears an old update backup and leftovers, and lists the biggest files so you can delete pictures, programs and store apps you don't need. HollowOS's own files are kept." },
+    },
+    changed = {
+      { "Quest pages", "\"Needs\" names the earlier quests even when they're in another chapter." },
+    },
+    removed = {},
+  },
   {
     version = "1.8.2",
     summary = "The Base overview board (in Base) shows your quests.",
@@ -5404,6 +5521,58 @@ function qb.total()
   return done, all
 end
 
+-- Pins: quests you're keeping an eye on, as "chapter/quest" ------------------------
+qc.pins = qc.pins or {}
+local function pinSet()
+  qc.pins[key()] = qc.pins[key()] or {}
+  return qc.pins[key()]
+end
+function qb.isPinned(q) return pinSet()[q.chapter .. "/" .. q.id] == true end
+function qb.togglePin(q)
+  local set, k = pinSet(), q.chapter .. "/" .. q.id
+  set[k] = (not set[k]) or nil
+  hollow.saveConfig()
+  os.queueEvent("hollow_quests")
+end
+-- pinned quests (loads their chapters); done ones drop off the end
+function qb.pinned()
+  local out = {}
+  for k in pairs(pinSet()) do
+    local ch, id = k:match("^([^/]+)/(.+)$")
+    local c = ch and qb.chapter(ch)
+    if c and c.byId[id] then out[#out + 1] = c.byId[id] end
+  end
+  table.sort(out, function(a, b)
+    local da, db = qb.isDone(a.chapter, a.id), qb.isDone(b.chapter, b.id)
+    if da ~= db then return db end
+    return a.title < b.title
+  end)
+  return out
+end
+
+-- Every chapter (downloads the ones not loaded yet; tick(i, n) shows progress)
+function qb.loadAll(tick)
+  for i, c in ipairs((qb.index and qb.index.chapters) or {}) do
+    if tick then tick(i, #qb.index.chapters) end
+    qb.chapter(c.id)
+  end
+end
+
+-- Quests whose title, description or task items mention the text
+function qb.find(text)
+  text = text:lower()
+  local out = {}
+  for _, c in ipairs((qb.index and qb.index.chapters) or {}) do
+    local ch = qb.chapters[c.id]
+    for _, q in ipairs(ch and ch.quests or {}) do
+      local hay = q.title:lower() .. " " .. table.concat(q.desc or {}, " "):lower()
+      for _, t in ipairs(q.tasks or {}) do hay = hay .. " " .. tostring(t.item or t.block or t.entity or t.adv or ""):lower() end
+      if hay:find(text, 1, true) then out[#out + 1] = q end
+    end
+  end
+  return out
+end
+
 -- Import from Ember's Questing ---------------------------------------------------
 -- The mod keeps everyone's progress in the world's data/embersquesting_progress.dat (gzip + NBT).
 -- HollowOS can read a copy of that file: dragged onto the computer's screen, or put in its folder.
@@ -6470,6 +6639,9 @@ return function(env)
     if rd and rd.radars and #rd.radars > 0 then
       local n = #rd.list
       add("Radar " .. n, n > 0 and colors.black or theme.text, n > 0 and colors.lime or theme.panel, "radar")
+    end
+    if (hollow.questsReady or 0) > 0 then
+      add("Quests: " .. hollow.questsReady .. " ready", colors.black, colors.yellow, "quests")
     end
     local tm = hollow.timers
     if tm and tm.list then

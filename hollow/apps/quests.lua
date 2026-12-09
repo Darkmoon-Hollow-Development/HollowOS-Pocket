@@ -6,6 +6,7 @@ local qb = dofile("/hollow/lib/questbook.lua")(hollow)
 local qc = cfg.quests
 
 local view = "chapters" -- "chapters", "quests" or "quest"
+local special = nil      -- instead of a chapter: { title = ..., list = {...} } (Pinned, or search results)
 local chapterId = qc.chapter
 local quest = nil
 local sel, scroll = 1, 0
@@ -44,16 +45,29 @@ local function draw()
     local done, all = qb.total()
     ui.header(book.title or "Quests", done .. "/" .. all)
     bar(2, 2, w - 2, all > 0 and done / all or 0)
+    -- the chapter list, with "Pinned" first when anything is pinned
+    local entries = {}
+    local nPins = 0
+    for _ in pairs((qc.pins or {})[qc.url] or {}) do nPins = nPins + 1 end
+    if nPins > 0 then entries[1] = { pinned = true, title = "Pinned quests", count = nPins } end
+    for _, c in ipairs(book.chapters) do entries[#entries + 1] = c end
     local per = h - 3
-    sel = math.max(1, math.min(sel, #book.chapters))
+    sel = math.max(1, math.min(sel, #entries))
     if sel <= scroll then scroll = sel - 1 elseif sel > scroll + per then scroll = sel - per end
     for i = 1, per do
-      local c = book.chapters[i + scroll]
+      local c = entries[i + scroll]
       if not c then break end
       local y = 2 + i
       local on = sel == i + scroll
       local bg = on and theme.accent or theme.bg
       ui.fill(1, y, w, 1, bg)
+      if c.pinned then
+        ui.text(2, y, "*", colors.yellow, bg)
+        ui.text(4, y, c.title, on and theme.onAccent or colors.yellow, bg)
+        local r = tostring(c.count)
+        ui.text(w - #r, y, r, on and theme.onAccent or theme.dim, bg)
+        rows[#rows + 1] = { idx = i + scroll, x = 1, y = y, w = w, h = 1 }
+      else
       local d = math.min(c.count or 0, qb.doneCount(c.id))
       local right = d .. "/" .. (c.count or 0)
       local full = d >= (c.count or 0) and (c.count or 0) > 0
@@ -68,19 +82,21 @@ local function draw()
       end
       ui.text(w - #right, y, right, on and theme.onAccent or theme.dim, bg)
       rows[#rows + 1] = { idx = i + scroll, x = 1, y = y, w = w, h = 1 }
+      end
     end
     ui.fill(1, h, w, 1, theme.panel)
-    btns = ui.buttonRow(2, h, { { id = "open", label = "Open" }, { id = "import", label = "Import", bg = theme.bar, fg = theme.text },
+    btns = ui.buttonRow(2, h, { { id = "open", label = "Open" }, { id = "search", label = "Search", bg = theme.bar, fg = theme.text }, { id = "import", label = "Import", bg = theme.bar, fg = theme.text },
       { id = "book", label = "Book", bg = theme.bar, fg = theme.text },
       { id = "reload", label = "Refresh", bg = theme.bar, fg = theme.text } }, w)
 
   elseif view == "quests" then
-    local c = qb.chapters[chapterId]
+    local c = special or qb.chapters[chapterId]
     local list = {}
-    for _, q in ipairs(c.quests) do
+    for _, q in ipairs(special and special.list or c.quests) do
       if not (qc.hideDone and qb.isDone(q.chapter, q.id)) then list[#list + 1] = q end
     end
-    ui.header(c.title, qb.doneCount(chapterId) .. "/" .. #c.quests)
+    if special then ui.header(special.title, #special.list .. (#special.list == 1 and " quest" or " quests"))
+    else ui.header(c.title, qb.doneCount(chapterId) .. "/" .. #c.quests) end
     local per = h - 2
     sel = math.max(1, math.min(sel, math.max(1, #list)))
     if sel <= scroll then scroll = sel - 1 elseif sel > scroll + per then scroll = sel - per end
@@ -95,13 +111,20 @@ local function draw()
       ui.fill(1, y, w, 1, bg)
       ui.text(2, y, MARK[s], markCol(s), bg)
       local tag = (s == "ready" and "ready") or (q.optional and "optional") or ""
+      if special and qb.index then
+        for _, ic in ipairs(qb.index.chapters) do if ic.id == q.chapter then tag = ui.trunc(ic.title, 16) end end
+        if s == "ready" then tag = "ready" end
+      end
+      if qb.isPinned(q) then ui.text(1, y, "*", colors.yellow, bg) end
       ui.text(4, y, ui.trunc(q.title, w - #tag - 6), (s == "locked" or s == "done") and (on and theme.onAccent or theme.dim) or (on and theme.onAccent or theme.text), bg)
       if #tag > 0 then ui.text(w - #tag, y, tag, s == "ready" and colors.yellow or theme.dim, bg) end
       rows[#rows + 1] = { q = q, idx = i + scroll, x = 1, y = y, w = w, h = 1 }
     end
     ui.fill(1, h, w, 1, theme.panel)
-    btns = ui.buttonRow(2, h, { { id = "back", label = "Chapters" }, { id = "next", label = "Next quest", bg = theme.bar, fg = theme.text },
-      { id = "hide", label = qc.hideDone and "Show done" or "Hide done", bg = theme.bar, fg = theme.text } }, w)
+    local items = { { id = "back", label = "Chapters" } }
+    if not special then items[#items + 1] = { id = "next", label = "Next quest", bg = theme.bar, fg = theme.text } end
+    items[#items + 1] = { id = "hide", label = qc.hideDone and "Show done" or "Hide done", bg = theme.bar, fg = theme.text }
+    btns = ui.buttonRow(2, h, items, w)
 
   elseif view == "quest" and quest then
     local q = quest
@@ -131,13 +154,15 @@ local function draw()
     end
     if s == "locked" then
       local need = {}
-      for _, d in ipairs(q.deps or {}) do if not qb.doneAnywhere(d) then need[#need + 1] = (qb.chapters[chapterId].byId[d] or {}).title or d end end
+      local byId = (qb.chapters[q.chapter] or {}).byId or {}
+      for _, d in ipairs(q.deps or {}) do if not qb.doneAnywhere(d) then need[#need + 1] = (byId[d] or {}).title or d end end
       if #need > 0 and y < h - 1 then line("Needs: " .. table.concat(need, ", "), theme.dim) end
     end
     ui.fill(1, h, w, 1, theme.panel)
     local items = { { id = "back", label = "Back" } }
     if s == "done" then items[#items + 1] = { id = "undo", label = "Not done", bg = theme.bar, fg = theme.text }
     else items[#items + 1] = { id = "done", label = "Done", bg = theme.ok, fg = colors.black } end
+    items[#items + 1] = { id = "pin", label = qb.isPinned(q) and "Unpin" or "Pin", bg = theme.bar, fg = colors.yellow }
     btns = ui.buttonRow(2, h, items, w)
   end
 end
@@ -223,10 +248,32 @@ local function act(id)
     busy("Downloading the quest book..."); qb.loadIndex(true); loading = nil
     view, sel, scroll = "chapters", 1, 0
   elseif id == "open" then
-    local c = qb.index and qb.index.chapters[sel]
+    local nPins = 0
+    for _ in pairs((qc.pins or {})[qc.url] or {}) do nPins = nPins + 1 end
+    local idx = sel - (nPins > 0 and 1 or 0)
+    if nPins > 0 and sel == 1 then
+      busy("Opening pinned quests...")
+      special = { title = "Pinned quests", list = qb.pinned() }
+      loading = nil
+      view, sel, scroll = "quests", 1, 0
+      return
+    end
+    special = nil
+    local c = qb.index and qb.index.chapters[idx]
     if c then openChapter(c.id) end
+  elseif id == "search" then
+    local t = ui.prompt("Search quests", "Words in a quest's title or description, or an item (like iron or omnitrix):", "")
+    if not t or t == "" then return end
+    qb.loadAll(function(i, n) busy("Loading chapters " .. i .. "/" .. n .. "...") end)
+    loading = nil
+    special = { title = "\"" .. t .. "\"", list = qb.find(t) }
+    view, sel, scroll = "quests", 1, 0
+    if #special.list == 0 then hollow.notify("No quests mention " .. t, 3) end
+  elseif id == "pin" and quest then
+    qb.togglePin(quest)
+    hollow.notify(qb.isPinned(quest) and "Pinned: you'll get a pop-up when it's ready" or "Unpinned", 3)
   elseif id == "back" then
-    if view == "quest" then view = "quests" else view = "chapters"; sel = 1; scroll = 0
+    if view == "quest" then view = "quests" else view = "chapters"; sel = 1; scroll = 0; special = nil
       for i, c in ipairs(qb.index.chapters) do if c.id == chapterId then sel = i end end
     end
   elseif id == "hide" then qc.hideDone = not qc.hideDone or nil; hollow.saveConfig(); sel = 1; scroll = 0
@@ -271,6 +318,7 @@ while true do
             if sel == r.idx then act("open") else sel = r.idx end
           elseif view == "quests" then
             quest = r.q; view = "quest"
+            if not special then chapterId = r.q.chapter end
           end
         end
       end
@@ -284,7 +332,7 @@ while true do
       if view == "chapters" then act("open")
       elseif view == "quests" then
         local list = {}
-        for _, q in ipairs(qb.chapters[chapterId].quests) do if not (qc.hideDone and qb.isDone(q.chapter, q.id)) then list[#list + 1] = q end end
+        for _, q in ipairs(special and special.list or qb.chapters[chapterId].quests) do if not (qc.hideDone and qb.isDone(q.chapter, q.id)) then list[#list + 1] = q end end
         if list[sel] then quest = list[sel]; view = "quest" end
       end
     elseif a == keys.backspace then act("back") end

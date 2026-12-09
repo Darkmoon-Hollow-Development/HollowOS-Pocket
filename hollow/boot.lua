@@ -2,7 +2,7 @@
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.29.2"
+local VERSION = "1.30.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -598,6 +598,7 @@ local function main()
       { title = "Timers", path = svc .. "timers.lua" },
       { title = "Sounds", path = svc .. "sounds.lua" },
       { title = "Radar", path = svc .. "radar.lua" },
+      { title = "Quests", path = svc .. "quests.lua" },
       { title = "Turtle", path = svc .. "turtleagent.lua" },
       { title = "Updater", path = svc .. "updater.lua" },
    }),
