@@ -940,6 +940,11 @@ return function(env)
     if col and col.name and not col.err then card("Colony", (col.amount or 0) .. "/" .. (col.max or 0) .. " citizens", "colony") end
     local rd = hollow.radar
     if rd and rd.radars and #rd.radars > 0 then card("Radar", #rd.list .. " contacts", "radar") end
+    local cm = hollow.cameras
+    if cm then
+      local n = #cm.all()
+      if n > 0 then card("Cameras", n .. " watching", "cameras") end
+    end
     local tm = hollow.timers
     if tm and tm.list then
       local soon

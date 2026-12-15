@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.13.0 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.14.0 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.13.0"
+local VERSION = "1.14.0"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.35.0"
+local VERSION = "1.36.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -435,6 +435,7 @@ local apps = {
   { id = "turtles",   name = "Turtles",   icon = "T>", bg = colors.green,     fg = colors.black },
   { id = "todo",      name = "To-do",     icon = "[x", bg = colors.lime,      fg = colors.black },
   { id = "radar",     name = "Radar",     icon = "(@", bg = colors.green,     fg = colors.black },
+  { id = "cameras",   name = "Cameras",   icon = "[o", bg = colors.gray,      fg = colors.white },
   { id = "world",     name = "World",     icon = "~*", bg = colors.lightBlue, fg = colors.black },
   { id = "timers",    name = "Timers",    icon = "(:", bg = colors.cyan,      fg = colors.black },
   { id = "calculator", name = "Calc",     icon = "+=", bg = colors.gray,      fg = colors.white },
@@ -616,6 +617,7 @@ local function main()
       { title = "Timers", path = svc .. "timers.lua" },
       { title = "Sounds", path = svc .. "sounds.lua" },
       { title = "Radar", path = svc .. "radar.lua" },
+      { title = "Cameras", path = svc .. "cameras.lua" },
       { title = "Quests", path = svc .. "quests.lua" },
       { title = "Calendar", path = svc .. "calendar.lua" },
       { title = "Turtle", path = svc .. "turtleagent.lua" },
@@ -652,11 +654,11 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.13.0",
+  version = "1.14.0",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
-  apps = { "base", "quests", "calendar", "alerts", "messages", "network", "turtles", "map", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "trash", "settings" },
-  services = { "Share", "Network", "Calendar", "Timers", "Sounds", "Map", "Updater" },
+  apps = { "base", "quests", "calendar", "alerts", "messages", "network", "turtles", "map", "cameras", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "trash", "settings" },
+  services = { "Share", "Network", "Calendar", "Timers", "Sounds", "Map", "Cameras", "Updater" },
   extraServices = { "Startapp" },
   defaults = {
     share = { receive = true },   -- show alerts from your base computers once a share code is set
@@ -1263,6 +1265,369 @@ while true do
   end
 end
 ]] },
+  { path = "hollow/apps/cameras.lua", data = [=[
+-- HollowOS Cameras: watch Hollow Cameras security cameras, on this computer or another one.
+-- A grid of every camera; tap one to watch it big, tap the picture's edges to turn it, scroll or
+-- + and - to zoom. Who lists what the camera sees, Snap saves a picture for Images.
+local ui, theme, cfg = hollow.ui, hollow.theme, hollow.config
+local img = dofile("/hollow/lib/camimg.lua")
+local cams = hollow.cameras
+cfg.cameras = cfg.cameras or {}
+local cc = cfg.cameras
+cc.alerts = cc.alerts or { player = true }
+
+if not cams then
+  ui.clear(theme.bg); ui.header("Cameras")
+  ui.text(2, 3, "The cameras service isn't running.", theme.err, theme.bg)
+  os.pullEvent("key")
+  return
+end
+
+local KIND_COLOUR = { player = colors.white, hostile = colors.red, passive = colors.lime, item = colors.yellow }
+local KIND_LETTER = { player = "P", hostile = "H", passive = "A", item = "I" }
+local TURN, TILT = 15, 10
+
+local mode = "grid"   -- "grid", "one" or "log"
+local cur = nil       -- the camera shown big (an entry of cams.all())
+local frames = {}     -- key -> { rows, sharp, err }
+local tiles, btns, area = {}, {}, nil
+local who = nil       -- what the camera sees, when Who is on
+local rot = nil       -- { yaw, pitch, zoom } of the camera shown big
+local page, scroll = 1, 0
+local timer
+
+-- the picture area for the current screen: x, y, w, h
+local function pictureArea()
+  local w, h = term.getSize()
+  return 1, 2, w, h - 2
+end
+
+local function fetch(cam, w, h)
+  local rw, rh, sharp = img.request(w, h, cc.sharp ~= false)
+  local ok, rows = cams.call(cam, "getFrame", rw, rh)
+  local f = frames[cam.key] or {}
+  if ok and type(rows) == "table" then f.rows, f.sharp, f.err, f.w, f.h = rows, sharp, nil, w, h
+  else f.err = tostring(rows or "no picture") end
+  frames[cam.key] = f
+end
+
+-- how many columns gives the biggest pictures for n cameras in w x h
+local function layout(n, w, h)
+  local best, bestScore = nil, -1
+  for cols = 1, n do
+    local rows = math.ceil(n / cols)
+    local tw = math.floor((w - (cols - 1)) / cols)
+    local th = math.floor((h - (rows - 1)) / rows)
+    local score = math.min(tw / 2, th)
+    if tw >= 10 and th >= 4 and score > bestScore then best, bestScore = cols, score end
+  end
+  return best
+end
+
+-- the cameras on this page and how they're laid out
+local function gridPlan()
+  local all = cams.all()
+  local x0, y0, w, h = pictureArea()
+  local per = #all
+  while per > 1 and not layout(per, w, h) do per = per - 1 end
+  per = math.max(per, 1)
+  local pages = math.max(1, math.ceil(#all / per))
+  page = math.max(1, math.min(page, pages))
+  local list = {}
+  for i = (page - 1) * per + 1, math.min(#all, page * per) do list[#list + 1] = all[i] end
+  local cols = layout(#list, w, h) or 1
+  local rows = math.max(1, math.ceil(#list / cols))
+  local tw = math.floor((w - (cols - 1)) / cols)
+  local th = math.floor((h - (rows - 1)) / rows)
+  local plan = {}
+  for i, cam in ipairs(list) do
+    local c, r = (i - 1) % cols, math.floor((i - 1) / cols)
+    plan[i] = { cam = cam, x = x0 + c * (tw + 1), y = y0 + r * (th + 1), w = tw, h = th }
+  end
+  return plan, pages, #all
+end
+
+local function refresh()
+  if mode == "grid" then
+    for _, t in ipairs((gridPlan())) do fetch(t.cam, t.w, t.h - 1) end
+  elseif mode == "one" and cur then
+    local _, _, w, h = pictureArea()
+    fetch(cur, w, h)
+    if who then
+      local ok, list = cams.call(cur, "getEntities")
+      who = (ok and type(list) == "table") and list or {}
+    end
+  end
+end
+
+local function placeholder(x, y, w, h, text)
+  ui.fill(x, y, w, h, colors.black)
+  local lines = ui.wrap(text, math.max(1, w - 2))
+  for i, l in ipairs(lines) do
+    if i <= h then ui.text(x + 1, y + math.floor((h - #lines) / 2) + i - 1, l, colors.gray, colors.black) end
+  end
+end
+
+local function drawFrame(cam, x, y, w, h)
+  local f = frames[cam.key]
+  if f and f.rows then
+    img.draw(x, y, w, h, f.rows, f.sharp)
+    if f.err then ui.text(x, y + h - 1, ui.trunc(" " .. f.err .. " ", w), colors.white, colors.red) end
+  else
+    placeholder(x, y, w, h, f and f.err or "Connecting...")
+  end
+end
+
+local function drawWho(x, y, w, h)
+  local bw = math.min(24, w - 2)
+  if bw < 10 then return end
+  local bx = x + w - bw
+  local list = who or {}
+  local n = math.min(#list, h - 2)
+  ui.fill(bx, y, bw, n + 2, theme.panel)
+  ui.text(bx + 1, y, ui.trunc(#list == 0 and "Nobody in view" or ("In view: " .. #list), bw - 2), theme.moon, theme.panel)
+  table.sort(list, function(a, b) return (tonumber(a.distance) or 0) < (tonumber(b.distance) or 0) end)
+  for i = 1, n do
+    local e = list[i]
+    local k = tostring(e.kind or "")
+    local d = tonumber(e.distance) and (math.floor(tonumber(e.distance)) .. "m") or ""
+    ui.text(bx + 1, y + i, KIND_LETTER[k] or "?", KIND_COLOUR[k] or theme.text, theme.panel)
+    ui.text(bx + 3, y + i, ui.trunc(tostring(e.name or e.type or "?"), bw - 5 - #d), theme.text, theme.panel)
+    ui.text(bx + bw - #d - 1, y + i, d, theme.dim, theme.panel)
+  end
+end
+
+local function draw()
+  local w, h = term.getSize()
+  ui.clear(theme.bg)
+  tiles, btns, area = {}, {}, nil
+  local all = cams.all()
+  if mode == "log" then
+    ui.header("Cameras", "motion log")
+    local log = cams.log
+    local per = h - 3
+    scroll = math.max(0, math.min(scroll, math.max(0, #log - per)))
+    if #log == 0 then ui.text(2, 3, "Nobody has been seen yet.", theme.dim, theme.bg) end
+    for i = 1, per do
+      local l = log[i + scroll]
+      if not l then break end
+      local y = 2 + i
+      ui.text(2, y, l.time, theme.dim, theme.bg)
+      local tx = 3 + #l.time
+      ui.text(tx, y, KIND_LETTER[l.kind] or "?", KIND_COLOUR[l.kind] or theme.text, theme.bg)
+      local right = l.camera .. (l.dist and (" " .. l.dist .. "m") or "")
+      local room = w - tx - 3
+      if #right > room / 2 then right = ui.trunc(right, math.floor(room / 2)) end
+      ui.text(tx + 2, y, ui.trunc(l.who, room - #right - 1), theme.text, theme.bg)
+      ui.text(w - #right, y, right, theme.dim, theme.bg)
+    end
+    ui.fill(1, h, w, 1, theme.panel)
+    btns = ui.buttonRow(2, h, { { id = "grid", label = "Cameras" }, { id = "alerts", label = "Alerts", bg = theme.bar, fg = theme.text } }, w)
+    return
+  end
+
+  if #all == 0 then
+    mode = "grid"
+    ui.header("Cameras", "none")
+    local text = "No cameras yet. Place a Hollow Cameras camera next to this computer, or connect it with a wired modem (right-click the modem so it turns red)."
+    if cams.networkReady() then
+      text = text .. "\n\nCameras on your other HollowOS computers show up here too (they need a modem)."
+    else
+      text = text .. "\n\nTo watch another computer's cameras (from a pocket, say), give both computers the same share code in Network."
+    end
+    local y = 3
+    for para in (text .. "\n"):gmatch("(.-)\n") do
+      for _, l in ipairs(ui.wrap(para, w - 3)) do
+        if y < h - 1 then ui.text(2, y, l, theme.dim, theme.bg) end
+        y = y + 1
+      end
+    end
+    ui.fill(1, h, w, 1, theme.panel)
+    btns = ui.buttonRow(2, h, { { id = "log", label = "Log", bg = theme.bar, fg = theme.text }, { id = "alerts", label = "Alerts", bg = theme.bar, fg = theme.text } }, w)
+    return
+  end
+
+  if mode == "one" and cur then
+    local sub = cur.from and ("on " .. cur.from) or nil
+    if rot then sub = (sub and (sub .. "  ") or "") .. "x" .. string.format("%g", math.floor((rot.zoom or 1) * 10 + 0.5) / 10) end
+    ui.header(ui.trunc(cur.label, math.max(6, w - 14)), sub)
+    local x, y, aw, ah = pictureArea()
+    area = { x = x, y = y, w = aw, h = ah }
+    drawFrame(cur, x, y, aw, ah)
+    -- where to tap to turn
+    local my, mx = y + math.floor(ah / 2), x + math.floor(aw / 2)
+    ui.text(x, my, "\17", colors.white, colors.gray)
+    ui.text(x + aw - 1, my, "\16", colors.white, colors.gray)
+    ui.text(mx, y, "\30", colors.white, colors.gray)
+    ui.text(mx, y + ah - 1, "\31", colors.white, colors.gray)
+    if who then drawWho(x, y, aw, ah) end
+    ui.fill(1, h, w, 1, theme.panel)
+    local items = {
+      { id = "back", label = "<" },
+      { id = "out", label = "-", bg = theme.bar, fg = theme.text },
+      { id = "in", label = "+", bg = theme.bar, fg = theme.text },
+      { id = "who", label = "Who", bg = who and theme.accent or theme.bar, fg = who and theme.onAccent or theme.text },
+      { id = "snap", label = "Snap", bg = theme.bar, fg = theme.text },
+      { id = "name", label = "Name", bg = theme.bar, fg = theme.text },
+    }
+    if w < 32 then table.remove(items, 6) end
+    btns = ui.buttonRow(1, h, items, w)
+    return
+  end
+
+  -- the grid
+  local plan, pages, n = gridPlan()
+  ui.header("Cameras", n .. " camera" .. (n == 1 and "" or "s") .. (pages > 1 and ("  page " .. page .. "/" .. pages) or ""))
+  for _, t in ipairs(plan) do
+    local label = t.cam.label .. (t.cam.from and (" \7 " .. t.cam.from) or "")
+    ui.fill(t.x, t.y, t.w, 1, theme.panel)
+    ui.text(t.x + 1, t.y, ui.trunc(label, t.w - 2), theme.text, theme.panel)
+    drawFrame(t.cam, t.x, t.y + 1, t.w, t.h - 1)
+    tiles[#tiles + 1] = { x = t.x, y = t.y, w = t.w, h = t.h, cam = t.cam }
+  end
+  ui.fill(1, h, w, 1, theme.panel)
+  local items = {
+    { id = "log", label = "Log", bg = theme.bar, fg = theme.text },
+    { id = "sharp", label = cc.sharp ~= false and "Sharp" or "Fast", bg = theme.bar, fg = theme.text },
+    { id = "alerts", label = "Alerts", bg = theme.bar, fg = theme.text },
+  }
+  if pages > 1 then
+    table.insert(items, 1, { id = "prev", label = "\17", bg = theme.bar, fg = theme.text })
+    table.insert(items, 2, { id = "next", label = "\16", bg = theme.bar, fg = theme.text })
+  end
+  btns = ui.buttonRow(1, h, items, w)
+end
+
+local function readRotation()
+  if not cur then rot = nil; return end
+  local ok, yaw, pitch, zoom = cams.call(cur, "getRotation")
+  rot = ok and { yaw = tonumber(yaw) or 0, pitch = tonumber(pitch) or 0, zoom = tonumber(zoom) or 1 } or nil
+end
+
+local function turn(dyaw, dpitch, zoomBy)
+  if not cur then return end
+  local yaw, pitch, zoom = cams.turn(cur, dyaw, dpitch, zoomBy)
+  if yaw then rot = { yaw = yaw, pitch = pitch, zoom = zoom }
+  else hollow.notify("Couldn't turn the camera: " .. tostring(pitch), 4) end
+  refresh()
+end
+
+local function snapshot()
+  local f = cur and frames[cur.key]
+  if not f or not f.rows then hollow.notify("No picture to save yet", 3); return end
+  local _, _, w, h = pictureArea()
+  local data = img.bimg(f.rows, w, h, f.sharp, cur.label)
+  local dir = dofile("/hollow/lib/disks.lua").place("images", #data, false) or "/images"
+  if not fs.exists(dir) then fs.makeDir(dir) end
+  local base = "camera-" .. cur.label:lower():gsub("[^%w]+", "-"):gsub("^%-+", ""):gsub("%-+$", "") .. "-day" .. os.day()
+  local p, k = fs.combine(dir, base .. ".bimg"), 2
+  while fs.exists(p) do p = fs.combine(dir, base .. "-" .. k .. ".bimg"); k = k + 1 end
+  local ok = pcall(function() local fh = fs.open(p, "wb"); fh.write(data); fh.close() end)
+  hollow.notify(ok and ("Saved " .. fs.getName(p) .. " (in Images)") or "No room to save the picture", 4)
+end
+
+local function alertsMenu()
+  while true do
+    local opts = {}
+    local kinds = { "player", "hostile", "passive", "item" }
+    for i, k in ipairs(kinds) do
+      opts[i] = "Alert for " .. (cams.KINDS[k] or k):lower() .. "s: " .. (cc.alerts[k] and "on" or "off")
+    end
+    opts[#opts + 1] = "Lock down when a stranger is seen: " .. (cc.lockdown and "on" or "off")
+    local i = ui.choose("Camera alerts", opts)
+    if not i then break end
+    if kinds[i] then cc.alerts[kinds[i]] = not cc.alerts[kinds[i]] or nil
+    else
+      if cc.lockdown or ui.confirm("Lock down", "Lock the base down (Security) when a camera sees a player you haven't trusted?", "Turn on") then
+        cc.lockdown = not cc.lockdown
+      end
+    end
+    hollow.saveConfig()
+  end
+end
+
+local function open(cam)
+  cur, who, rot, mode = cam, nil, nil, "one"
+  readRotation()
+  draw()
+  refresh()
+end
+
+local function act(id)
+  if id == "back" or id == "grid" then mode, cur, who = "grid", nil, nil; refresh()
+  elseif id == "log" then mode, scroll = "log", 0
+  elseif id == "alerts" then alertsMenu()
+  elseif id == "sharp" then cc.sharp = (cc.sharp == false); hollow.saveConfig(); frames = {}; refresh()
+  elseif id == "prev" then page = page - 1; refresh()
+  elseif id == "next" then page = page + 1; refresh()
+  elseif id == "in" then turn(0, 0, 1.5)
+  elseif id == "out" then turn(0, 0, 1 / 1.5)
+  elseif id == "who" then
+    if who then who = nil else who = {}; refresh() end
+  elseif id == "snap" then snapshot()
+  elseif id == "name" and cur then
+    local name = ui.prompt("Rename camera", "A name for this camera (for example: Front door, Gate room):", cur.label)
+    if name and name ~= "" then
+      local ok, err = cams.call(cur, "setName", name)
+      if ok then cur.label = name; if not cur.src then cams.refresh() end
+      else hollow.notify("Couldn't rename it: " .. tostring(err), 4) end
+    end
+  end
+end
+
+local function rate() return mode == "one" and 0.5 or 1 end
+
+draw()
+refresh()
+draw()
+timer = os.startTimer(rate())
+while true do
+  local e, a, x, y = os.pullEvent()
+  if e == "timer" and a == timer then
+    if mode ~= "log" then refresh(); draw() end
+    timer = os.startTimer(rate())
+  elseif e == "hollow_cameras" or e == "term_resize" then
+    -- a camera that went away: back to the grid
+    if cur then
+      local still = false
+      for _, c in ipairs(cams.all()) do if c.key == cur.key then still = true; cur.label = c.label end end
+      if not still then mode, cur, who = "grid", nil, nil end
+    end
+    draw()
+  elseif e == "mouse_click" then
+    local id = ui.hitAny(btns, x, y)
+    if id then act(id); draw()
+    elseif mode == "grid" then
+      for _, t in ipairs(tiles) do
+        if x >= t.x and x < t.x + t.w and y >= t.y and y < t.y + t.h then open(t.cam); break end
+      end
+      draw()
+    elseif mode == "one" and area and y >= area.y and y < area.y + area.h then
+      local fx, fy = (x - area.x) / area.w, (y - area.y) / area.h
+      if fx < 0.25 then turn(-TURN, 0)
+      elseif fx >= 0.75 then turn(TURN, 0)
+      elseif fy < 0.3 then turn(0, -TILT)
+      elseif fy >= 0.7 then turn(0, TILT)
+      end
+      draw()
+    end
+  elseif e == "mouse_scroll" then
+    if mode == "one" then turn(0, 0, a < 0 and 1.5 or 1 / 1.5)
+    elseif mode == "log" then scroll = math.max(0, scroll + a)
+    else page = page + a; refresh() end
+    draw()
+  elseif e == "key" and mode == "one" then
+    if a == keys.left then turn(-TURN, 0); draw()
+    elseif a == keys.right then turn(TURN, 0); draw()
+    elseif a == keys.up then turn(0, -TILT); draw()
+    elseif a == keys.down then turn(0, TILT); draw()
+    elseif a == keys.equals or a == keys.numPadAdd then turn(0, 0, 1.5); draw()
+    elseif a == keys.minus or a == keys.numPadSubtract then turn(0, 0, 1 / 1.5); draw()
+    elseif a == keys.backspace then act("back"); draw()
+    end
+  end
+end
+]=] },
   { path = "hollow/apps/chat.lua", data = [[
 -- HollowOS Chat: talk to other computers over rednet (any modem works).
 local ui, theme = hollow.ui, hollow.theme
@@ -4520,9 +4885,142 @@ while true do
   end
 end
 ]] },
+  { path = "hollow/lib/camimg.lua", data = [=[
+-- HollowOS: draws a camera's picture. A frame from a Hollow Cameras camera is a list of rows of
+-- blit colour characters ("0"-"f"), one character per pixel.
+--
+-- Normal: one pixel per character cell. Sharp: the frame is asked for at 2x the width and 3x the
+-- height, and each 2x3 block of pixels becomes one of ComputerCraft's block-drawing characters
+-- (128-159) in its two most common colours, so the picture has six times the detail.
+local M = {}
+
+-- ComputerCraft's default colours, for picking the nearer of two colours
+local RGB = {
+  ["0"] = { 240, 240, 240 }, ["1"] = { 242, 178, 51 }, ["2"] = { 229, 127, 216 }, ["3"] = { 153, 178, 242 },
+  ["4"] = { 222, 222, 108 }, ["5"] = { 127, 204, 25 }, ["6"] = { 242, 178, 204 }, ["7"] = { 76, 76, 76 },
+  ["8"] = { 153, 153, 153 }, ["9"] = { 76, 153, 178 }, ["a"] = { 178, 102, 229 }, ["b"] = { 51, 102, 204 },
+  ["c"] = { 127, 102, 76 }, ["d"] = { 87, 166, 78 }, ["e"] = { 204, 76, 76 }, ["f"] = { 17, 17, 17 },
+}
+M.RGB = RGB
+local BIT = { 1, 2, 4, 8, 16 }
+
+local function dist(a, b)
+  local p, q = RGB[a] or RGB.f, RGB[b] or RGB.f
+  return (p[1] - q[1]) ^ 2 + (p[2] - q[2]) ^ 2 + (p[3] - q[3]) ^ 2
+end
+
+local function px(row, i)
+  local c = row and row:sub(i, i) or ""
+  if c == "" or not RGB[c] then return "f" end
+  return c
+end
+
+-- Can a w x h area be drawn sharp? (the camera gives at most 164 x 81 pixels)
+function M.canSharp(w, h, maxW, maxH) return w * 2 <= (maxW or 164) and h * 3 <= (maxH or 81) end
+
+-- The size to ask the camera for, to fill w x h cells
+function M.request(w, h, sharp)
+  if sharp and M.canSharp(w, h) then return w * 2, h * 3, true end
+  return math.min(w, 164), math.min(h, 81), false
+end
+
+-- Turns a frame into w x h lines of { text, fg, bg } for term.blit
+function M.lines(rows, w, h, sharp)
+  local out = {}
+  rows = rows or {}
+  if not sharp then
+    for y = 1, h do
+      local r = rows[y] or ""
+      local c = {}
+      for x = 1, w do c[x] = px(r, x) end
+      local s = table.concat(c)
+      out[y] = { string.rep(" ", w), s, s }
+    end
+    return out
+  end
+  for cy = 1, h do
+    local r1, r2, r3 = rows[cy * 3 - 2], rows[cy * 3 - 1], rows[cy * 3]
+    local t, f, b = {}, {}, {}
+    for cx = 1, w do
+      local i = cx * 2 - 1
+      local p = { px(r1, i), px(r1, i + 1), px(r2, i), px(r2, i + 1), px(r3, i), px(r3, i + 1) }
+      local count = {}
+      for k = 1, 6 do count[p[k]] = (count[p[k]] or 0) + 1 end
+      -- the two most common colours (ties go to the earlier pixel, so it's stable)
+      local c1, c2, n1, n2 = nil, nil, 0, 0
+      for k = 1, 6 do
+        local c = p[k]
+        local n = count[c]
+        if c ~= c1 and c ~= c2 then
+          if n > n1 then c2, n2 = c1, n1; c1, n1 = c, n
+          elseif n > n2 then c2, n2 = c, n end
+        end
+      end
+      if not c2 then
+        t[cx], f[cx], b[cx] = " ", c1, c1
+      else
+        local q = {}
+        for k = 1, 6 do
+          local c = p[k]
+          if c ~= c1 and c ~= c2 then c = dist(c, c1) <= dist(c, c2) and c1 or c2 end
+          q[k] = c
+        end
+        -- the bottom-right pixel is always the background colour of these characters
+        local bgc = q[6]
+        local fgc = bgc == c1 and c2 or c1
+        local bits = 0
+        for k = 1, 5 do if q[k] == fgc then bits = bits + BIT[k] end end
+        t[cx], f[cx], b[cx] = string.char(128 + bits), fgc, bgc
+      end
+    end
+    out[cy] = { table.concat(t), table.concat(f), table.concat(b) }
+  end
+  return out
+end
+
+-- Draws a frame at x, y in a w x h area of the current terminal
+function M.draw(x, y, w, h, rows, sharp)
+  if w < 1 or h < 1 then return end
+  for i, l in ipairs(M.lines(rows, w, h, sharp)) do
+    term.setCursorPos(x, y + i - 1)
+    term.blit(l[1], l[2], l[3])
+  end
+end
+
+-- A .bimg picture of a frame (for Images), in the camera's real colours
+function M.bimg(rows, w, h, sharp, title)
+  local frame = {}
+  for i, l in ipairs(M.lines(rows, w, h, sharp)) do frame[i] = l end
+  local pal = {}
+  local keys = "0123456789abcdef"
+  for i = 0, 15 do
+    local c = RGB[keys:sub(i + 1, i + 1)]
+    pal[i] = { c[1] / 255, c[2] / 255, c[3] / 255 }
+  end
+  frame.palette = pal
+  return textutils.serialize({ frame, version = "1.0.0", title = title or "Camera snapshot", creator = "HollowOS" }, { compact = true })
+end
+
+return M
+]=] },
   { path = "hollow/lib/changelog.lua", data = [[
 -- HollowOS Pocket changelog, newest first.
 return {
+  {
+    version = "1.14.0",
+    summary = "Security cameras: watch, turn and zoom the cameras from the Hollow Cameras mod, get an alert when someone walks into view, and save snapshots.",
+    added = {
+      { "Cameras app", "Watch security cameras from the Hollow Cameras mod. Every camera shows in a grid; tap one to watch it big. Tap the edges of the picture (or use the arrow keys) to turn it, scroll or use + and - to zoom, and Name renames it." },
+      { "Sharp pictures", "Pictures use ComputerCraft's block characters for six times the detail. Sharp switches to Fast (one dot per character) for slow servers." },
+      { "Who", "Lists everyone and everything the camera can see, nearest first: players, hostile mobs, animals and items." },
+      { "Snap", "Saves what the camera sees as a picture in Images." },
+      { "Motion alerts", "A player walking into view pops up an alert and goes in the Security log. Mobs only go in the camera log, like the radar. Alerts sets what alerts, and can lock the base down when a stranger is seen." },
+      { "Motion log", "Log shows everyone the cameras have seen, with the time, camera and distance." },
+      { "Watch your base", "Your pocket shows the cameras on your base computers when they have the same share code (Network), and camera alerts reach it." },
+    },
+    changed = {},
+    removed = {},
+  },
   {
     version = "1.13.0",
     summary = "The Map can show everything you've explored: import your Xaero's World Map or JourneyMap map and the land fills in like your minimap.",
@@ -8235,6 +8733,11 @@ return function(env)
     if col and col.name and not col.err then card("Colony", (col.amount or 0) .. "/" .. (col.max or 0) .. " citizens", "colony") end
     local rd = hollow.radar
     if rd and rd.radars and #rd.radars > 0 then card("Radar", #rd.list .. " contacts", "radar") end
+    local cm = hollow.cameras
+    if cm then
+      local n = #cm.all()
+      if n > 0 then card("Cameras", n .. " watching", "cameras") end
+    end
     local tm = hollow.timers
     if tm and tm.list then
       local soon
@@ -8746,6 +9249,258 @@ while true do
   if ev == "timer" and a == timer then
     pcall(check)
     timer = os.startTimer(2)
+  end
+end
+]] },
+  { path = "hollow/services/cameras.lua", data = [[
+-- HollowOS service: Hollow Cameras.
+-- Finds every camera connected to this computer (peripheral type "hollow_camera": anything with
+-- getFrame and getEntities), raises motion alerts, and lets other HollowOS computers with the same
+-- share code (a pocket, another base computer) watch and turn these cameras over rednet.
+--
+-- The camera's Lua methods: getFrame(w, h) -> rows of blit colours, getEntities(), getInfo(),
+-- getName() / setName(name), getRotation() -> yaw, pitch, zoom, setRotation(yaw, pitch), setZoom(z),
+-- getFacing(). Event: camera_motion (peripheral, camera name, kind, entity name, distance).
+
+local PROTOCOL = "hollow_cam"
+local LIST_EVERY = 30   -- seconds between asking the network which cameras it has
+local FORGET = 95       -- seconds before a computer that stopped answering is dropped
+local WAIT = 2          -- seconds to wait for another computer to answer
+
+local cfg = hollow.config
+cfg.cameras = cfg.cameras or {}
+local cc = cfg.cameras
+-- players alert; mobs are only logged (like the radar)
+if cc.alerts == nil then cc.alerts = { player = true } end
+if cc.sharp == nil then cc.sharp = true end
+
+local cams = { list = {}, remote = {}, log = {}, updated = nil }
+hollow.cameras = cams
+
+local KINDS = { player = "Player", hostile = "Hostile mob", passive = "Animal", item = "Item" }
+cams.KINDS = KINDS
+-- what a computer on the network may ask a camera to do
+local ALLOWED = { getFrame = true, getEntities = true, getInfo = true, getRotation = true, getName = true,
+  setRotation = true, setZoom = true, setName = true, getFacing = true }
+
+local function has(methods, m) for _, x in ipairs(methods) do if x == m then return true end end end
+local function code() return cfg.share and cfg.share.code end
+function cams.networkReady() return code() ~= nil and code() ~= "" end
+
+local function openModems()
+  for _, n in ipairs(peripheral.getNames()) do
+    if peripheral.getType(n) == "modem" and not rednet.isOpen(n) then pcall(rednet.open, n) end
+  end
+  return rednet.isOpen()
+end
+
+local function send(to, msg)
+  if not cams.networkReady() or not openModems() then return false end
+  msg.code, msg.from = code(), os.getComputerID()
+  if to then rednet.send(to, msg, PROTOCOL) else rednet.broadcast(msg, PROTOCOL) end
+  return true
+end
+
+local function find()
+  local out = {}
+  for _, n in ipairs(peripheral.getNames()) do
+    local m = peripheral.getMethods(n) or {}
+    if has(m, "getFrame") and has(m, "getEntities") then
+      local ok, info = pcall(peripheral.call, n, "getInfo")
+      info = (ok and type(info) == "table") and info or {}
+      out[#out + 1] = { name = n, label = tostring(info.name or n), info = info }
+    end
+  end
+  table.sort(out, function(a, b) return a.label:lower() < b.label:lower() end)
+  return out
+end
+
+local function brief()
+  local t = {}
+  for _, c in ipairs(cams.list) do t[#t + 1] = { name = c.name, label = c.label, info = c.info } end
+  return t
+end
+
+function cams.refresh()
+  cams.list = find()
+  cams.updated = os.clock()
+  os.queueEvent("hollow_cameras")
+end
+
+-- Every camera this computer can watch: its own, then the network's.
+-- Each: { key, name, label, src (computer id, nil for here), from (computer label), info }
+function cams.all()
+  local out = {}
+  for _, c in ipairs(cams.list) do
+    out[#out + 1] = { key = "here/" .. c.name, name = c.name, label = c.label, info = c.info }
+  end
+  local ids = {}
+  for id in pairs(cams.remote) do ids[#ids + 1] = id end
+  table.sort(ids)
+  for _, id in ipairs(ids) do
+    local r = cams.remote[id]
+    for _, c in ipairs(r.cams or {}) do
+      out[#out + 1] = { key = id .. "/" .. c.name, name = c.name, label = c.label, src = id, from = r.label, info = c.info }
+    end
+  end
+  return out
+end
+
+-- Calls a camera's method, here or on another computer. Returns ok, result...
+-- For another computer this waits up to WAIT seconds; any other events that arrive meanwhile are
+-- put back in the queue, so clicks and timers aren't lost.
+local nextId = 0
+function cams.call(cam, method, ...)
+  if not cam.src then
+    return pcall(peripheral.call, cam.name, method, ...)
+  end
+  nextId = nextId + 1
+  local myId = nextId
+  if not send(cam.src, { op = "call?", name = cam.name, method = method, args = table.pack(...), id = myId }) then
+    return false, "Set the same share code (Network) on both computers to watch cameras over the network"
+  end
+  local timer = os.startTimer(WAIT)
+  local held = {}
+  local result
+  while true do
+    local ev = table.pack(os.pullEventRaw())
+    if ev[1] == "rednet_message" and ev[4] == PROTOCOL and type(ev[3]) == "table" and ev[3].op == "call"
+      and ev[3].id == myId and ev[2] == cam.src then
+      local m = ev[3]
+      result = { m.ok, table.unpack(m.result or {}, 1, m.result and m.result.n or 0) }
+      result.n = 1 + (m.result and m.result.n or 0)
+      break
+    elseif ev[1] == "timer" and ev[2] == timer then
+      result = { false, "no answer from " .. ((cams.remote[cam.src] or {}).label or ("computer " .. cam.src)), n = 2 }
+      break
+    elseif ev[1] == "terminate" then
+      held[#held + 1] = ev
+      result = { false, "stopped", n = 2 }
+      break
+    else
+      held[#held + 1] = ev
+    end
+  end
+  os.cancelTimer(timer)
+  for _, ev in ipairs(held) do os.queueEvent(table.unpack(ev, 1, ev.n)) end
+  return table.unpack(result, 1, result.n)
+end
+
+-- Turns a camera by yaw/pitch degrees and changes zoom by a factor. Returns the new yaw, pitch, zoom.
+function cams.turn(cam, dyaw, dpitch, zoomBy)
+  local ok, yaw, pitch, zoom = cams.call(cam, "getRotation")
+  if not ok then return nil, yaw end
+  yaw, pitch, zoom = tonumber(yaw) or 0, tonumber(pitch) or 0, tonumber(zoom) or 1
+  if (dyaw or 0) ~= 0 or (dpitch or 0) ~= 0 then
+    local ok2, y2, p2 = cams.call(cam, "setRotation", yaw + (dyaw or 0), pitch + (dpitch or 0))
+    if ok2 then yaw, pitch = tonumber(y2) or yaw + (dyaw or 0), tonumber(p2) or pitch + (dpitch or 0) end
+  end
+  if zoomBy and zoomBy ~= 1 then
+    local ok3, z2 = cams.call(cam, "setZoom", math.max(1, math.min(4, zoom * zoomBy)))
+    if ok3 then zoom = tonumber(z2) or zoom end
+  end
+  return yaw, pitch, zoom
+end
+
+local function trusted(name)
+  if not name then return false end
+  if cfg.user and cfg.user:lower() == tostring(name):lower() then return true end
+  for _, t in ipairs((cfg.intruders and cfg.intruders.trusted) or {}) do
+    if t:lower() == tostring(name):lower() then return true end
+  end
+  return false
+end
+cams.trusted = trusted
+
+local function alert(text, bad)
+  hollow.notify(text, 6)
+  if hollow.security then pcall(hollow.security.addLog, text, bad and "alert" or "info") end
+end
+
+local function onMotion(per, camName, kind, who, distance)
+  kind = tostring(kind or "")
+  local entry = { time = textutils.formatTime(os.time(), false), day = os.day(), camera = tostring(camName or per),
+    kind = kind, who = tostring(who or "?"), dist = tonumber(distance) and math.floor(tonumber(distance)) or nil }
+  table.insert(cams.log, 1, entry)
+  while #cams.log > 80 do table.remove(cams.log) end
+  os.queueEvent("hollow_cameras")
+  local friend = kind == "player" and trusted(who)
+  if cc.alerts[kind] and not friend then
+    local text = "Camera " .. entry.camera .. ": " .. entry.who .. (KINDS[kind] and kind ~= "player" and (" (" .. KINDS[kind] .. ")") or "")
+      .. (entry.dist and (", " .. entry.dist .. " m") or "")
+    alert(text, kind == "player" or kind == "hostile")
+    -- tell the pocket and the other computers too
+    send(nil, { op = "motion", text = text, camera = entry.camera, kind = kind, who = entry.who, dist = entry.dist })
+    if kind == "player" and cc.lockdown and hollow.security and not hollow.security.locked then
+      pcall(hollow.security.lock, "Camera " .. entry.camera .. ": " .. entry.who)
+    end
+  end
+end
+
+local function onMessage(from, m)
+  if type(m) ~= "table" or not cams.networkReady() or m.code ~= code() then return end
+  if m.op == "list?" then
+    send(from, { op = "list", label = os.getComputerLabel() or ("Computer #" .. os.getComputerID()), cams = brief() })
+  elseif m.op == "list" then
+    if type(m.cams) == "table" and #m.cams > 0 then
+      cams.remote[from] = { label = tostring(m.label or ("Computer #" .. from)), cams = m.cams, seen = os.clock() }
+    else
+      cams.remote[from] = nil
+    end
+    os.queueEvent("hollow_cameras")
+  elseif m.op == "call?" then
+    if (m.id or 0) == 0 then return end
+    local ok, res
+    if not ALLOWED[m.method] then ok, res = false, { "not allowed", n = 1 }
+    else
+      local here = false
+      for _, c in ipairs(cams.list) do if c.name == m.name then here = true end end
+      if not here then ok, res = false, { "no such camera", n = 1 }
+      else
+        local args = type(m.args) == "table" and m.args or { n = 0 }
+        local r = table.pack(pcall(peripheral.call, m.name, m.method, table.unpack(args, 1, args.n or #args)))
+        ok, res = r[1], { n = r.n - 1 }
+        for i = 2, r.n do res[i - 1] = r[i] end
+      end
+    end
+    send(from, { op = "call", id = m.id, ok = ok, result = res })
+    if m.method == "setName" then cams.refresh() end
+  elseif m.op == "motion" then
+    local text = tostring(m.text or "Camera: motion")
+    table.insert(cams.log, 1, { time = textutils.formatTime(os.time(), false), day = os.day(), camera = tostring(m.camera or "?"),
+      kind = tostring(m.kind or ""), who = tostring(m.who or "?"), dist = tonumber(m.dist), from = (cams.remote[from] or {}).label })
+    while #cams.log > 80 do table.remove(cams.log) end
+    if cc.alerts[m.kind] then hollow.notify(text, 6) end
+    os.queueEvent("hollow_cameras")
+  end
+end
+
+function cams.ask()
+  if #cams.list > 0 then send(nil, { op = "list", label = os.getComputerLabel() or ("Computer #" .. os.getComputerID()), cams = brief() }) end
+  send(nil, { op = "list?" })
+end
+
+cams.refresh()
+openModems()
+cams.ask()
+local timer = os.startTimer(LIST_EVERY)
+local infoTimer = os.startTimer(10)
+while true do
+  local e, a, b, c, d, f = os.pullEvent()
+  if e == "camera_motion" then pcall(onMotion, a, b, c, d, f)
+  elseif e == "rednet_message" and c == PROTOCOL then pcall(onMessage, a, b)
+  elseif e == "peripheral" or e == "peripheral_detach" then
+    local before = #cams.list
+    cams.refresh()
+    if #cams.list ~= before then openModems(); cams.ask() end
+  elseif e == "timer" and a == timer then
+    local now = os.clock()
+    for id, r in pairs(cams.remote) do if now - r.seen > FORGET then cams.remote[id] = nil end end
+    cams.ask()
+    timer = os.startTimer(LIST_EVERY)
+  elseif e == "timer" and a == infoTimer then
+    pcall(cams.refresh)
+    infoTimer = os.startTimer(10)
   end
 end
 ]] },

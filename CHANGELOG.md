@@ -6,6 +6,37 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.14.0
+
+### Summary
+
+Security cameras: watch, turn and zoom the cameras from the Hollow Cameras mod, get an alert when someone walks into view, and save snapshots.
+
+### Added
+
+- **Cameras app**
+  - Watch security cameras from the Hollow Cameras mod. Every camera shows in a grid; tap one to watch it big. Tap the edges of the picture (or use the arrow keys) to turn it, scroll or use + and - to zoom, and Name renames it.
+- **Sharp pictures**
+  - Pictures use ComputerCraft's block characters for six times the detail. Sharp switches to Fast (one dot per character) for slow servers.
+- **Who**
+  - Lists everyone and everything the camera can see, nearest first: players, hostile mobs, animals and items.
+- **Snap**
+  - Saves what the camera sees as a picture in Images.
+- **Motion alerts**
+  - A player walking into view pops up an alert and goes in the Security log. Mobs only go in the camera log, like the radar. Alerts sets what alerts, and can lock the base down when a stranger is seen.
+- **Motion log**
+  - Log shows everyone the cameras have seen, with the time, camera and distance.
+- **Watch your base**
+  - Your pocket shows the cameras on your base computers when they have the same share code (Network), and camera alerts reach it.
+
+### Changed
+
+- Nothing.
+
+### Removed
+
+- Nothing.
+
 ## 1.13.0
 
 ### Summary
