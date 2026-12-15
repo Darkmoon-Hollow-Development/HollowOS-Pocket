@@ -5,7 +5,11 @@
 --
 -- The camera's Lua methods: getFrame(w, h) -> rows of blit colours, getEntities(), getInfo(),
 -- getName() / setName(name), getRotation() -> yaw, pitch, zoom, setRotation(yaw, pitch), setZoom(z),
--- getFacing(). Event: camera_motion (peripheral, camera name, kind, entity name, distance).
+-- getFacing(), getId(). Event: camera_motion (peripheral, camera name, kind, entity name, distance).
+--
+-- Camera Screens (peripheral type "hollow_camera_screen": anything with setCamera) show a camera's
+-- real in-game picture, drawn by the mod on the player's game. HollowOS only chooses what they
+-- show: setCamera(cameraId or nil), getCamera() -> cameraId, getName() / setName(name).
 
 local PROTOCOL = "hollow_cam"
 local LIST_EVERY = 30   -- seconds between asking the network which cameras it has
@@ -19,14 +23,15 @@ local cc = cfg.cameras
 if cc.alerts == nil then cc.alerts = { player = true } end
 if cc.sharp == nil then cc.sharp = true end
 
-local cams = { list = {}, remote = {}, log = {}, updated = nil }
+local cams = { list = {}, screens = {}, remote = {}, log = {}, updated = nil }
 hollow.cameras = cams
 
 local KINDS = { player = "Player", hostile = "Hostile mob", passive = "Animal", item = "Item" }
 cams.KINDS = KINDS
 -- what a computer on the network may ask a camera to do
 local ALLOWED = { getFrame = true, getEntities = true, getInfo = true, getRotation = true, getName = true,
-  setRotation = true, setZoom = true, setName = true, getFacing = true }
+  setRotation = true, setZoom = true, setName = true, getFacing = true, getId = true,
+  setCamera = true, getCamera = true }
 
 local function has(methods, m) for _, x in ipairs(methods) do if x == m then return true end end end
 local function code() return cfg.share and cfg.share.code end
@@ -47,27 +52,38 @@ local function send(to, msg)
 end
 
 local function find()
-  local out = {}
+  local out, screens = {}, {}
   for _, n in ipairs(peripheral.getNames()) do
     local m = peripheral.getMethods(n) or {}
     if has(m, "getFrame") and has(m, "getEntities") then
       local ok, info = pcall(peripheral.call, n, "getInfo")
       info = (ok and type(info) == "table") and info or {}
+      if info.id == nil and has(m, "getId") then
+        local ok2, id = pcall(peripheral.call, n, "getId")
+        if ok2 then info.id = id end
+      end
       out[#out + 1] = { name = n, label = tostring(info.name or n), info = info }
+    elseif has(m, "setCamera") then
+      local ok, nm = pcall(peripheral.call, n, "getName")
+      local ok2, showing = pcall(peripheral.call, n, "getCamera")
+      screens[#screens + 1] = { name = n, label = tostring(ok and nm or n), showing = ok2 and showing or nil }
     end
   end
   table.sort(out, function(a, b) return a.label:lower() < b.label:lower() end)
-  return out
+  table.sort(screens, function(a, b) return a.label:lower() < b.label:lower() end)
+  return out, screens
 end
 
 local function brief()
   local t = {}
   for _, c in ipairs(cams.list) do t[#t + 1] = { name = c.name, label = c.label, info = c.info } end
-  return t
+  local sc = {}
+  for _, c in ipairs(cams.screens) do sc[#sc + 1] = { name = c.name, label = c.label, showing = c.showing } end
+  return t, sc
 end
 
 function cams.refresh()
-  cams.list = find()
+  cams.list, cams.screens = find()
   cams.updated = os.clock()
   os.queueEvent("hollow_cameras")
 end
@@ -89,6 +105,44 @@ function cams.all()
     end
   end
   return out
+end
+
+-- Every Camera Screen: here, then the network's. Each: { key, name, label, src, from, showing }
+function cams.allScreens()
+  local out = {}
+  for _, c in ipairs(cams.screens) do out[#out + 1] = { key = "here/" .. c.name, name = c.name, label = c.label, showing = c.showing } end
+  local ids = {}
+  for id in pairs(cams.remote) do ids[#ids + 1] = id end
+  table.sort(ids)
+  for _, id in ipairs(ids) do
+    local r = cams.remote[id]
+    for _, c in ipairs(r.screens or {}) do
+      out[#out + 1] = { key = id .. "/" .. c.name, name = c.name, label = c.label, src = id, from = r.label, showing = c.showing }
+    end
+  end
+  return out
+end
+
+-- A camera's id for Camera Screens (the mod's id, or nil if this camera doesn't have one)
+function cams.idOf(cam)
+  if cam.info and cam.info.id ~= nil then return cam.info.id end
+  local ok, id = cams.call(cam, "getId")
+  if ok and id ~= nil then cam.info = cam.info or {}; cam.info.id = id; return id end
+end
+
+-- Shows a camera (or nothing, cam = nil) on a Camera Screen
+function cams.show(screen, cam)
+  local id = nil
+  if cam then
+    id = cams.idOf(cam)
+    if id == nil then return false, "this camera has no id (update the Hollow Cameras mod)" end
+  end
+  local ok, err = cams.call(screen, "setCamera", id)
+  if ok then
+    screen.showing = id
+    if not screen.src then cams.refresh() end
+  end
+  return ok, err
 end
 
 -- Calls a camera's method, here or on another computer. Returns ok, result...
@@ -185,10 +239,12 @@ end
 local function onMessage(from, m)
   if type(m) ~= "table" or not cams.networkReady() or m.code ~= code() then return end
   if m.op == "list?" then
-    send(from, { op = "list", label = os.getComputerLabel() or ("Computer #" .. os.getComputerID()), cams = brief() })
+    local cl, sc = brief()
+    send(from, { op = "list", label = os.getComputerLabel() or ("Computer #" .. os.getComputerID()), cams = cl, screens = sc })
   elseif m.op == "list" then
-    if type(m.cams) == "table" and #m.cams > 0 then
-      cams.remote[from] = { label = tostring(m.label or ("Computer #" .. from)), cams = m.cams, seen = os.clock() }
+    local sc = type(m.screens) == "table" and m.screens or {}
+    if (type(m.cams) == "table" and #m.cams > 0) or #sc > 0 then
+      cams.remote[from] = { label = tostring(m.label or ("Computer #" .. from)), cams = type(m.cams) == "table" and m.cams or {}, screens = sc, seen = os.clock() }
     else
       cams.remote[from] = nil
     end
@@ -200,6 +256,7 @@ local function onMessage(from, m)
     else
       local here = false
       for _, c in ipairs(cams.list) do if c.name == m.name then here = true end end
+      for _, c in ipairs(cams.screens) do if c.name == m.name then here = true end end
       if not here then ok, res = false, { "no such camera", n = 1 }
       else
         local args = type(m.args) == "table" and m.args or { n = 0 }
@@ -209,7 +266,7 @@ local function onMessage(from, m)
       end
     end
     send(from, { op = "call", id = m.id, ok = ok, result = res })
-    if m.method == "setName" then cams.refresh() end
+    if m.method == "setName" or m.method == "setCamera" then cams.refresh(); cams.ask() end
   elseif m.op == "motion" then
     local text = tostring(m.text or "Camera: motion")
     table.insert(cams.log, 1, { time = textutils.formatTime(os.time(), false), day = os.day(), camera = tostring(m.camera or "?"),
@@ -221,7 +278,8 @@ local function onMessage(from, m)
 end
 
 function cams.ask()
-  if #cams.list > 0 then send(nil, { op = "list", label = os.getComputerLabel() or ("Computer #" .. os.getComputerID()), cams = brief() }) end
+  local cl, sc = brief()
+  if #cl > 0 or #sc > 0 then send(nil, { op = "list", label = os.getComputerLabel() or ("Computer #" .. os.getComputerID()), cams = cl, screens = sc }) end
   send(nil, { op = "list?" })
 end
 
@@ -235,9 +293,9 @@ while true do
   if e == "camera_motion" then pcall(onMotion, a, b, c, d, f)
   elseif e == "rednet_message" and c == PROTOCOL then pcall(onMessage, a, b)
   elseif e == "peripheral" or e == "peripheral_detach" then
-    local before = #cams.list
+    local before = #cams.list + #cams.screens
     cams.refresh()
-    if #cams.list ~= before then openModems(); cams.ask() end
+    if #cams.list + #cams.screens ~= before then openModems(); cams.ask() end
   elseif e == "timer" and a == timer then
     local now = os.clock()
     for id, r in pairs(cams.remote) do if now - r.seen > FORGET then cams.remote[id] = nil end end

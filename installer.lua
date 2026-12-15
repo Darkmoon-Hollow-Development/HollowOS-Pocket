@@ -1,16 +1,16 @@
--- HollowOS Pocket 1.14.0 installer  |  Darkmoon Hollow Development
+-- HollowOS Pocket 1.15.0 installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
 --         installer display    set this computer up as a HollowOS Display (remote monitors)
 --         installer uninstall  remove HollowOS (keeps your other files)
 
-local VERSION = "1.14.0"
+local VERSION = "1.15.0"
 local FILES = {
   { path = "hollow/boot.lua", data = [[
 -- HollowOS boot: splash, first-run setup, login, then the desktop.
 -- Darkmoon Hollow Development
 
 local ROOT = "/hollow"
-local VERSION = "1.36.0"
+local VERSION = "1.37.0"
 local CONFIG = ROOT .. "/data/config"
 local bootShell = shell
 
@@ -654,7 +654,7 @@ end
 -- Built from the HollowOS repo by pocket/make_pocket.py; this file decides what's in it.
 return {
   name = "HollowOS Pocket",
-  version = "1.14.0",
+  version = "1.15.0",
   repo = "Darkmoon-Hollow-Development/HollowOS-Pocket",
   startApp = "base",
   apps = { "base", "quests", "calendar", "alerts", "messages", "network", "turtles", "map", "cameras", "chat", "todo", "notes", "images", "hollywood", "timers", "calculator", "files", "editor", "terminal", "whatsnew", "store", "trash", "settings" },
@@ -1470,7 +1470,11 @@ local function draw()
       { id = "snap", label = "Snap", bg = theme.bar, fg = theme.text },
       { id = "name", label = "Name", bg = theme.bar, fg = theme.text },
     }
-    if w < 32 then table.remove(items, 6) end
+    if #cams.allScreens() > 0 then items[#items + 1] = { id = "screen", label = "Screen", bg = theme.bar, fg = theme.text } end
+    if w < 32 then
+      -- a pocket: Snap, Name and Screen go in a menu
+      items = { items[1], items[2], items[3], items[4], { id = "more", label = "\187", bg = theme.bar, fg = theme.text } }
+    end
     btns = ui.buttonRow(1, h, items, w)
     return
   end
@@ -1491,6 +1495,7 @@ local function draw()
     { id = "sharp", label = cc.sharp ~= false and "Sharp" or "Fast", bg = theme.bar, fg = theme.text },
     { id = "alerts", label = "Alerts", bg = theme.bar, fg = theme.text },
   }
+  if #cams.allScreens() > 0 then items[#items + 1] = { id = "screens", label = "Screens", bg = theme.bar, fg = theme.text } end
   if pages > 1 then
     table.insert(items, 1, { id = "prev", label = "\17", bg = theme.bar, fg = theme.text })
     table.insert(items, 2, { id = "next", label = "\16", bg = theme.bar, fg = theme.text })
@@ -1546,6 +1551,48 @@ local function alertsMenu()
   end
 end
 
+-- Camera Screens: the mod's own screen blocks, which show a camera's real in-game picture
+local function screenLabel(sc)
+  local showing = "off"
+  if sc.showing ~= nil then
+    showing = "?"
+    for _, c in ipairs(cams.all()) do
+      if c.info and c.info.id ~= nil and tostring(c.info.id) == tostring(sc.showing) then showing = c.label end
+    end
+  end
+  return sc.label .. (sc.from and (" (" .. sc.from .. ")") or "") .. ": " .. showing
+end
+
+local function pickScreen(title)
+  local screens = cams.allScreens()
+  if #screens == 0 then
+    ui.alert("No Camera Screens", "Place a Camera Screen from the Hollow Cameras mod next to a computer (or on its wired modem). It shows a camera's real in-game picture.")
+    return nil
+  end
+  local opts = {}
+  for i, sc in ipairs(screens) do opts[i] = screenLabel(sc) end
+  local i = ui.choose(title, opts)
+  return i and screens[i]
+end
+
+local function showOn(screen, cam)
+  local ok, err = cams.show(screen, cam)
+  if ok then hollow.notify(cam and (screen.label .. " shows " .. cam.label) or (screen.label .. " is off"), 3)
+  else hollow.notify("Couldn't change the screen: " .. tostring(err), 5) end
+end
+
+local function screensMenu()
+  local sc = pickScreen("Camera Screens")
+  if not sc then return end
+  local all = cams.all()
+  local opts = {}
+  for i, c in ipairs(all) do opts[i] = c.label .. (c.from and (" (" .. c.from .. ")") or "") end
+  opts[#opts + 1] = "Turn the screen off"
+  local i = ui.choose("Show on " .. sc.label, opts)
+  if not i then return end
+  showOn(sc, all[i])
+end
+
 local function open(cam)
   cur, who, rot, mode = cam, nil, nil, "one"
   readRotation()
@@ -1553,7 +1600,8 @@ local function open(cam)
   refresh()
 end
 
-local function act(id)
+local act
+function act(id)
   if id == "back" or id == "grid" then mode, cur, who = "grid", nil, nil; refresh()
   elseif id == "log" then mode, scroll = "log", 0
   elseif id == "alerts" then alertsMenu()
@@ -1564,6 +1612,15 @@ local function act(id)
   elseif id == "out" then turn(0, 0, 1 / 1.5)
   elseif id == "who" then
     if who then who = nil else who = {}; refresh() end
+  elseif id == "screens" then screensMenu()
+  elseif id == "screen" and cur then
+    local sc = pickScreen("Show " .. cur.label .. " on")
+    if sc then showOn(sc, cur) end
+  elseif id == "more" and cur then
+    local opts = { "Snap (save the picture)", "Rename the camera" }
+    if #cams.allScreens() > 0 then opts[3] = "Show on a Camera Screen" end
+    local i = ui.choose(cur.label, opts)
+    if i == 1 then act("snap") elseif i == 2 then act("name") elseif i == 3 then act("screen") end
   elseif id == "snap" then snapshot()
   elseif id == "name" and cur then
     local name = ui.prompt("Rename camera", "A name for this camera (for example: Front door, Gate room):", cur.label)
@@ -5006,6 +5063,16 @@ return M
   { path = "hollow/lib/changelog.lua", data = [[
 -- HollowOS Pocket changelog, newest first.
 return {
+  {
+    version = "1.15.0",
+    summary = "Camera Screens: show a camera's real in-game picture, not pixels, on the Hollow Cameras mod's screen blocks, and choose what each screen shows from your pocket.",
+    added = {
+      { "Camera Screens", "Screens lists every Camera Screen from the Hollow Cameras mod (here and on your other computers) and picks which camera each one shows, or turns it off. The screen draws the camera's real in-game view." },
+      { "Show on a screen", "Watching a camera, Screen puts it on a Camera Screen (the last button on the bar)." },
+    },
+    changed = {},
+    removed = {},
+  },
   {
     version = "1.14.0",
     summary = "Security cameras: watch, turn and zoom the cameras from the Hollow Cameras mod, get an alert when someone walks into view, and save snapshots.",
@@ -9260,7 +9327,11 @@ end
 --
 -- The camera's Lua methods: getFrame(w, h) -> rows of blit colours, getEntities(), getInfo(),
 -- getName() / setName(name), getRotation() -> yaw, pitch, zoom, setRotation(yaw, pitch), setZoom(z),
--- getFacing(). Event: camera_motion (peripheral, camera name, kind, entity name, distance).
+-- getFacing(), getId(). Event: camera_motion (peripheral, camera name, kind, entity name, distance).
+--
+-- Camera Screens (peripheral type "hollow_camera_screen": anything with setCamera) show a camera's
+-- real in-game picture, drawn by the mod on the player's game. HollowOS only chooses what they
+-- show: setCamera(cameraId or nil), getCamera() -> cameraId, getName() / setName(name).
 
 local PROTOCOL = "hollow_cam"
 local LIST_EVERY = 30   -- seconds between asking the network which cameras it has
@@ -9274,14 +9345,15 @@ local cc = cfg.cameras
 if cc.alerts == nil then cc.alerts = { player = true } end
 if cc.sharp == nil then cc.sharp = true end
 
-local cams = { list = {}, remote = {}, log = {}, updated = nil }
+local cams = { list = {}, screens = {}, remote = {}, log = {}, updated = nil }
 hollow.cameras = cams
 
 local KINDS = { player = "Player", hostile = "Hostile mob", passive = "Animal", item = "Item" }
 cams.KINDS = KINDS
 -- what a computer on the network may ask a camera to do
 local ALLOWED = { getFrame = true, getEntities = true, getInfo = true, getRotation = true, getName = true,
-  setRotation = true, setZoom = true, setName = true, getFacing = true }
+  setRotation = true, setZoom = true, setName = true, getFacing = true, getId = true,
+  setCamera = true, getCamera = true }
 
 local function has(methods, m) for _, x in ipairs(methods) do if x == m then return true end end end
 local function code() return cfg.share and cfg.share.code end
@@ -9302,27 +9374,38 @@ local function send(to, msg)
 end
 
 local function find()
-  local out = {}
+  local out, screens = {}, {}
   for _, n in ipairs(peripheral.getNames()) do
     local m = peripheral.getMethods(n) or {}
     if has(m, "getFrame") and has(m, "getEntities") then
       local ok, info = pcall(peripheral.call, n, "getInfo")
       info = (ok and type(info) == "table") and info or {}
+      if info.id == nil and has(m, "getId") then
+        local ok2, id = pcall(peripheral.call, n, "getId")
+        if ok2 then info.id = id end
+      end
       out[#out + 1] = { name = n, label = tostring(info.name or n), info = info }
+    elseif has(m, "setCamera") then
+      local ok, nm = pcall(peripheral.call, n, "getName")
+      local ok2, showing = pcall(peripheral.call, n, "getCamera")
+      screens[#screens + 1] = { name = n, label = tostring(ok and nm or n), showing = ok2 and showing or nil }
     end
   end
   table.sort(out, function(a, b) return a.label:lower() < b.label:lower() end)
-  return out
+  table.sort(screens, function(a, b) return a.label:lower() < b.label:lower() end)
+  return out, screens
 end
 
 local function brief()
   local t = {}
   for _, c in ipairs(cams.list) do t[#t + 1] = { name = c.name, label = c.label, info = c.info } end
-  return t
+  local sc = {}
+  for _, c in ipairs(cams.screens) do sc[#sc + 1] = { name = c.name, label = c.label, showing = c.showing } end
+  return t, sc
 end
 
 function cams.refresh()
-  cams.list = find()
+  cams.list, cams.screens = find()
   cams.updated = os.clock()
   os.queueEvent("hollow_cameras")
 end
@@ -9344,6 +9427,44 @@ function cams.all()
     end
   end
   return out
+end
+
+-- Every Camera Screen: here, then the network's. Each: { key, name, label, src, from, showing }
+function cams.allScreens()
+  local out = {}
+  for _, c in ipairs(cams.screens) do out[#out + 1] = { key = "here/" .. c.name, name = c.name, label = c.label, showing = c.showing } end
+  local ids = {}
+  for id in pairs(cams.remote) do ids[#ids + 1] = id end
+  table.sort(ids)
+  for _, id in ipairs(ids) do
+    local r = cams.remote[id]
+    for _, c in ipairs(r.screens or {}) do
+      out[#out + 1] = { key = id .. "/" .. c.name, name = c.name, label = c.label, src = id, from = r.label, showing = c.showing }
+    end
+  end
+  return out
+end
+
+-- A camera's id for Camera Screens (the mod's id, or nil if this camera doesn't have one)
+function cams.idOf(cam)
+  if cam.info and cam.info.id ~= nil then return cam.info.id end
+  local ok, id = cams.call(cam, "getId")
+  if ok and id ~= nil then cam.info = cam.info or {}; cam.info.id = id; return id end
+end
+
+-- Shows a camera (or nothing, cam = nil) on a Camera Screen
+function cams.show(screen, cam)
+  local id = nil
+  if cam then
+    id = cams.idOf(cam)
+    if id == nil then return false, "this camera has no id (update the Hollow Cameras mod)" end
+  end
+  local ok, err = cams.call(screen, "setCamera", id)
+  if ok then
+    screen.showing = id
+    if not screen.src then cams.refresh() end
+  end
+  return ok, err
 end
 
 -- Calls a camera's method, here or on another computer. Returns ok, result...
@@ -9440,10 +9561,12 @@ end
 local function onMessage(from, m)
   if type(m) ~= "table" or not cams.networkReady() or m.code ~= code() then return end
   if m.op == "list?" then
-    send(from, { op = "list", label = os.getComputerLabel() or ("Computer #" .. os.getComputerID()), cams = brief() })
+    local cl, sc = brief()
+    send(from, { op = "list", label = os.getComputerLabel() or ("Computer #" .. os.getComputerID()), cams = cl, screens = sc })
   elseif m.op == "list" then
-    if type(m.cams) == "table" and #m.cams > 0 then
-      cams.remote[from] = { label = tostring(m.label or ("Computer #" .. from)), cams = m.cams, seen = os.clock() }
+    local sc = type(m.screens) == "table" and m.screens or {}
+    if (type(m.cams) == "table" and #m.cams > 0) or #sc > 0 then
+      cams.remote[from] = { label = tostring(m.label or ("Computer #" .. from)), cams = type(m.cams) == "table" and m.cams or {}, screens = sc, seen = os.clock() }
     else
       cams.remote[from] = nil
     end
@@ -9455,6 +9578,7 @@ local function onMessage(from, m)
     else
       local here = false
       for _, c in ipairs(cams.list) do if c.name == m.name then here = true end end
+      for _, c in ipairs(cams.screens) do if c.name == m.name then here = true end end
       if not here then ok, res = false, { "no such camera", n = 1 }
       else
         local args = type(m.args) == "table" and m.args or { n = 0 }
@@ -9464,7 +9588,7 @@ local function onMessage(from, m)
       end
     end
     send(from, { op = "call", id = m.id, ok = ok, result = res })
-    if m.method == "setName" then cams.refresh() end
+    if m.method == "setName" or m.method == "setCamera" then cams.refresh(); cams.ask() end
   elseif m.op == "motion" then
     local text = tostring(m.text or "Camera: motion")
     table.insert(cams.log, 1, { time = textutils.formatTime(os.time(), false), day = os.day(), camera = tostring(m.camera or "?"),
@@ -9476,7 +9600,8 @@ local function onMessage(from, m)
 end
 
 function cams.ask()
-  if #cams.list > 0 then send(nil, { op = "list", label = os.getComputerLabel() or ("Computer #" .. os.getComputerID()), cams = brief() }) end
+  local cl, sc = brief()
+  if #cl > 0 or #sc > 0 then send(nil, { op = "list", label = os.getComputerLabel() or ("Computer #" .. os.getComputerID()), cams = cl, screens = sc }) end
   send(nil, { op = "list?" })
 end
 
@@ -9490,9 +9615,9 @@ while true do
   if e == "camera_motion" then pcall(onMotion, a, b, c, d, f)
   elseif e == "rednet_message" and c == PROTOCOL then pcall(onMessage, a, b)
   elseif e == "peripheral" or e == "peripheral_detach" then
-    local before = #cams.list
+    local before = #cams.list + #cams.screens
     cams.refresh()
-    if #cams.list ~= before then openModems(); cams.ask() end
+    if #cams.list + #cams.screens ~= before then openModems(); cams.ask() end
   elseif e == "timer" and a == timer then
     local now = os.clock()
     for id, r in pairs(cams.remote) do if now - r.seen > FORGET then cams.remote[id] = nil end end

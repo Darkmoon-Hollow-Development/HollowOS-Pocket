@@ -6,6 +6,27 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.15.0
+
+### Summary
+
+Camera Screens: show a camera's real in-game picture, not pixels, on the Hollow Cameras mod's screen blocks, and choose what each screen shows from your pocket.
+
+### Added
+
+- **Camera Screens**
+  - Screens lists every Camera Screen from the Hollow Cameras mod (here and on your other computers) and picks which camera each one shows, or turns it off. The screen draws the camera's real in-game view.
+- **Show on a screen**
+  - Watching a camera, Screen puts it on a Camera Screen (the last button on the bar).
+
+### Changed
+
+- Nothing.
+
+### Removed
+
+- Nothing.
+
 ## 1.14.0
 
 ### Summary

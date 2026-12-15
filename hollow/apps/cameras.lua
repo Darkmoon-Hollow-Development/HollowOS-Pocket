@@ -202,7 +202,11 @@ local function draw()
       { id = "snap", label = "Snap", bg = theme.bar, fg = theme.text },
       { id = "name", label = "Name", bg = theme.bar, fg = theme.text },
     }
-    if w < 32 then table.remove(items, 6) end
+    if #cams.allScreens() > 0 then items[#items + 1] = { id = "screen", label = "Screen", bg = theme.bar, fg = theme.text } end
+    if w < 32 then
+      -- a pocket: Snap, Name and Screen go in a menu
+      items = { items[1], items[2], items[3], items[4], { id = "more", label = "\187", bg = theme.bar, fg = theme.text } }
+    end
     btns = ui.buttonRow(1, h, items, w)
     return
   end
@@ -223,6 +227,7 @@ local function draw()
     { id = "sharp", label = cc.sharp ~= false and "Sharp" or "Fast", bg = theme.bar, fg = theme.text },
     { id = "alerts", label = "Alerts", bg = theme.bar, fg = theme.text },
   }
+  if #cams.allScreens() > 0 then items[#items + 1] = { id = "screens", label = "Screens", bg = theme.bar, fg = theme.text } end
   if pages > 1 then
     table.insert(items, 1, { id = "prev", label = "\17", bg = theme.bar, fg = theme.text })
     table.insert(items, 2, { id = "next", label = "\16", bg = theme.bar, fg = theme.text })
@@ -278,6 +283,48 @@ local function alertsMenu()
   end
 end
 
+-- Camera Screens: the mod's own screen blocks, which show a camera's real in-game picture
+local function screenLabel(sc)
+  local showing = "off"
+  if sc.showing ~= nil then
+    showing = "?"
+    for _, c in ipairs(cams.all()) do
+      if c.info and c.info.id ~= nil and tostring(c.info.id) == tostring(sc.showing) then showing = c.label end
+    end
+  end
+  return sc.label .. (sc.from and (" (" .. sc.from .. ")") or "") .. ": " .. showing
+end
+
+local function pickScreen(title)
+  local screens = cams.allScreens()
+  if #screens == 0 then
+    ui.alert("No Camera Screens", "Place a Camera Screen from the Hollow Cameras mod next to a computer (or on its wired modem). It shows a camera's real in-game picture.")
+    return nil
+  end
+  local opts = {}
+  for i, sc in ipairs(screens) do opts[i] = screenLabel(sc) end
+  local i = ui.choose(title, opts)
+  return i and screens[i]
+end
+
+local function showOn(screen, cam)
+  local ok, err = cams.show(screen, cam)
+  if ok then hollow.notify(cam and (screen.label .. " shows " .. cam.label) or (screen.label .. " is off"), 3)
+  else hollow.notify("Couldn't change the screen: " .. tostring(err), 5) end
+end
+
+local function screensMenu()
+  local sc = pickScreen("Camera Screens")
+  if not sc then return end
+  local all = cams.all()
+  local opts = {}
+  for i, c in ipairs(all) do opts[i] = c.label .. (c.from and (" (" .. c.from .. ")") or "") end
+  opts[#opts + 1] = "Turn the screen off"
+  local i = ui.choose("Show on " .. sc.label, opts)
+  if not i then return end
+  showOn(sc, all[i])
+end
+
 local function open(cam)
   cur, who, rot, mode = cam, nil, nil, "one"
   readRotation()
@@ -285,7 +332,8 @@ local function open(cam)
   refresh()
 end
 
-local function act(id)
+local act
+function act(id)
   if id == "back" or id == "grid" then mode, cur, who = "grid", nil, nil; refresh()
   elseif id == "log" then mode, scroll = "log", 0
   elseif id == "alerts" then alertsMenu()
@@ -296,6 +344,15 @@ local function act(id)
   elseif id == "out" then turn(0, 0, 1 / 1.5)
   elseif id == "who" then
     if who then who = nil else who = {}; refresh() end
+  elseif id == "screens" then screensMenu()
+  elseif id == "screen" and cur then
+    local sc = pickScreen("Show " .. cur.label .. " on")
+    if sc then showOn(sc, cur) end
+  elseif id == "more" and cur then
+    local opts = { "Snap (save the picture)", "Rename the camera" }
+    if #cams.allScreens() > 0 then opts[3] = "Show on a Camera Screen" end
+    local i = ui.choose(cur.label, opts)
+    if i == 1 then act("snap") elseif i == 2 then act("name") elseif i == 3 then act("screen") end
   elseif id == "snap" then snapshot()
   elseif id == "name" and cur then
     local name = ui.prompt("Rename camera", "A name for this camera (for example: Front door, Gate room):", cur.label)
