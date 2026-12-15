@@ -1,6 +1,17 @@
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.16.0",
+    summary = "Base announcements over speakers, monitors, chat and the network.",
+    added = {
+      { "Announce", "A new app for base announcements: type one, or pick a ready-made one (offworld activation, SG team to the gate room, all clear...). It plays a PA chime on every speaker, puts a banner across every monitor board, posts it in Minecraft chat and sends it to your other HollowOS computers. Where chooses where they go." },
+      { "Automatic announcements", "An incoming wormhole (\"Unscheduled offworld activation\"), a lockdown and its all clear, a meltdown warning and a colony raid are announced by themselves. Automatic turns each one on or off." },
+      { "From your pocket", "Make an announcement from anywhere: it plays and shows at the base. Announcements from the base pop up on your pocket." },
+    },
+    changed = {},
+    removed = {},
+  },
+  {
     version = "1.15.0",
     summary = "Camera Screens: show a camera's real in-game picture, not pixels, on the Hollow Cameras mod's screen blocks, and choose what each screen shows from your pocket.",
     added = {

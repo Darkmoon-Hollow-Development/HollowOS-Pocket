@@ -218,7 +218,7 @@ end
 
 local function onMotion(per, camName, kind, who, distance)
   kind = tostring(kind or "")
-  local entry = { time = textutils.formatTime(os.time(), false), day = os.day(), camera = tostring(camName or per),
+  local entry = { at = os.clock(), time = textutils.formatTime(os.time(), false), day = os.day(), camera = tostring(camName or per),
     kind = kind, who = tostring(who or "?"), dist = tonumber(distance) and math.floor(tonumber(distance)) or nil }
   table.insert(cams.log, 1, entry)
   while #cams.log > 80 do table.remove(cams.log) end
@@ -269,7 +269,7 @@ local function onMessage(from, m)
     if m.method == "setName" or m.method == "setCamera" then cams.refresh(); cams.ask() end
   elseif m.op == "motion" then
     local text = tostring(m.text or "Camera: motion")
-    table.insert(cams.log, 1, { time = textutils.formatTime(os.time(), false), day = os.day(), camera = tostring(m.camera or "?"),
+    table.insert(cams.log, 1, { at = os.clock(), time = textutils.formatTime(os.time(), false), day = os.day(), camera = tostring(m.camera or "?"),
       kind = tostring(m.kind or ""), who = tostring(m.who or "?"), dist = tonumber(m.dist), from = (cams.remote[from] or {}).label })
     while #cams.log > 80 do table.remove(cams.log) end
     if cc.alerts[m.kind] then hollow.notify(text, 6) end

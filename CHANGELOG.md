@@ -6,6 +6,29 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.16.0
+
+### Summary
+
+Base announcements over speakers, monitors, chat and the network.
+
+### Added
+
+- **Announce**
+  - A new app for base announcements: type one, or pick a ready-made one (offworld activation, SG team to the gate room, all clear...). It plays a PA chime on every speaker, puts a banner across every monitor board, posts it in Minecraft chat and sends it to your other HollowOS computers. Where chooses where they go.
+- **Automatic announcements**
+  - An incoming wormhole ("Unscheduled offworld activation"), a lockdown and its all clear, a meltdown warning and a colony raid are announced by themselves. Automatic turns each one on or off.
+- **From your pocket**
+  - Make an announcement from anywhere: it plays and shows at the base. Announcements from the base pop up on your pocket.
+
+### Changed
+
+- Nothing.
+
+### Removed
+
+- Nothing.
+
 ## 1.15.0
 
 ### Summary

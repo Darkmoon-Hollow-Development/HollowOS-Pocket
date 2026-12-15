@@ -17,6 +17,8 @@ end
 -- a tune is { {instrument, pitch, pause}, ... }; pitches are 0-24 note-block steps
 local ALARM = { { "bit", 18, 0.15 }, { "bit", 12, 0.15 }, { "bit", 18, 0.15 }, { "bit", 12, 0.15 }, { "bit", 18, 0.15 }, { "bit", 12, 0 } }
 local CHIME = { { "chime", 12, 0.2 }, { "chime", 19, 0 } }
+-- the "ding-dong-ding" before an announcement
+local PA = { { "bell", 16, 0.35 }, { "bell", 12, 0.35 }, { "bell", 9, 0.6 }, { "bell", 16, 0 } }
 
 local queue = {}
 local function play(tune)
@@ -30,6 +32,7 @@ end
 function snd.test() play(CHIME) end
 function snd.alarm() play(ALARM) end
 function snd.chime() play(CHIME) end
+function snd.pa() queue = {}; play(PA) end
 
 local lastAlarm = -10
 local timer = nil

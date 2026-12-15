@@ -74,6 +74,9 @@ function net.message(to, text, toLabel)
   return m
 end
 
+-- An announcement for every HollowOS computer on the network
+function net.announce(text) return send(nil, { type = "announce", text = text, label = label() }) end
+
 -- Mark every message as read (and tell the senders)
 function net.markRead()
   local changed = false
@@ -139,6 +142,8 @@ local function onMessage(id, m)
       if m.args.accent then hollow.setAccent(m.args.accent) end
       if m.args.scheme then hollow.setScheme(m.args.scheme) end
     end
+  elseif m.type == "announce" and type(m.text) == "string" then
+    if hollow.announce and not hollow.config.noRemoteAnnounce then hollow.announce(m.text:sub(1, 200), { remote = true, from = m.label }) end
   elseif m.type == "msg" and type(m.text) == "string" then
     for _, x in ipairs(net.inbox) do if x.mid == m.mid then return end end
     table.insert(net.inbox, 1, { mid = m.mid, fromId = id, user = m.user, label = m.label, text = m.text:sub(1, 500),

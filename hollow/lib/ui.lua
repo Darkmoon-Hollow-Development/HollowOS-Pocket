@@ -117,7 +117,7 @@ end
 
 -- App header ----------------------------------------------------------------
 
-function ui.header(title, sub)
+function ui.header(title, sub, subFg)
   local w = term.getSize()
   ui.fill(1, 1, w, 1, theme.panel)
   ui.text(1, 1, " ", nil, theme.accent)
@@ -133,7 +133,7 @@ function ui.header(title, sub)
     local room = w - (#title + 5) - ctl
     if room > 3 then
       local s = ui.trunc(sub, room)
-      ui.text(w - #s - ctl, 1, s, theme.dim, theme.panel)
+      ui.text(w - #s - ctl, 1, s, subFg or theme.dim, theme.panel)
     end
   end
 end
