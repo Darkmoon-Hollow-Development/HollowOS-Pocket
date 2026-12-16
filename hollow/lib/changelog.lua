@@ -1,6 +1,16 @@
 -- HollowOS Pocket changelog, newest first.
 return {
   {
+    version = "1.16.1",
+    summary = "HollowOS Pocket takes up about a quarter less space, so updates fit again.",
+    added = {},
+    changed = {
+      { "Smaller install", "The pocket now installs a compact copy of HollowOS: the same code without comments, indentation or spare spaces. It works exactly the same." },
+      { "Updates", "Updates download the compact copies too, so they need less room." },
+    },
+    removed = {},
+  },
+  {
     version = "1.16.0",
     summary = "Base announcements over speakers, monitors, chat and the network.",
     added = {

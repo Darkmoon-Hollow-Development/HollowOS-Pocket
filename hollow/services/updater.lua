@@ -138,7 +138,9 @@ function up.install()
   for _, f in ipairs(m.files) do
     if type(f.path) == "string" and f.path:match("^[%w_%-/%.]+$") and not f.path:find("..", 1, true)
         and (f.path:sub(1, 7) == "hollow/" or f.path == "startup.lua") and f.path:sub(1, 12) ~= "hollow/data/" then
-      if localHash("/" .. f.path) ~= f.sha256 then todo[#todo + 1] = f end
+      -- a compact copy only from its own place in dist/
+      if f.dpath ~= "dist/" .. f.path or type(f.dsha256) ~= "string" then f.dpath, f.dsha256, f.dsize = nil, nil, nil end
+      if localHash("/" .. f.path) ~= (f.dsha256 or f.sha256) then todo[#todo + 1] = f end
     end
   end
   -- the last update's backup and any half-finished download only take up room: clear them first
@@ -151,7 +153,7 @@ function up.install()
   for _, f in ipairs(todo) do
     local cur = fs.exists("/" .. f.path) and fs.getSize("/" .. f.path) or 0
     old = old + cur
-    need = need + (f.size or 0) - cur
+    need = need + (f.dsize or f.size or 0) - cur
   end
   -- the Recycle Bin gives way first (oldest first)
   if need > fs.getFreeSpace("/") - 2048 then pcall(function() dofile("/hollow/lib/trash.lua").makeRoom(need + 4096) end) end
@@ -168,9 +170,10 @@ function up.install()
   for i, f in ipairs(todo) do
     up.progress = { done = i - 1, total = #todo }
     os.queueEvent("hollow_update")
-    local data, err = get(raw(f.path))
+    -- the compact copy (dist/...) when the manifest has one
+    local data, err = get(raw(f.dpath or f.path))
     if not data then say("error", "Download failed (" .. f.path .. "): " .. tostring(err)); return end
-    if not fileOK(f.path, data, f.sha256) then
+    if not fileOK(f.path, data, f.dsha256 or f.sha256) then
       say("error", "Download of " .. f.path .. " didn't match its checksum. Nothing was changed.")
       return
     end

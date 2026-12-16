@@ -74,6 +74,12 @@ function net.message(to, text, toLabel)
   return m
 end
 
+-- Stargate address books, shared between your bases: [computer id] = { label, book, at }
+net.gatebooks = {}
+function net.shareBook(book, home)
+  return send(nil, { type = "gatebook", book = book, home = home, label = label() })
+end
+
 -- An announcement for every HollowOS computer on the network
 function net.announce(text) return send(nil, { type = "announce", text = text, label = label() }) end
 
@@ -142,6 +148,9 @@ local function onMessage(id, m)
       if m.args.accent then hollow.setAccent(m.args.accent) end
       if m.args.scheme then hollow.setScheme(m.args.scheme) end
     end
+  elseif m.type == "gatebook" and type(m.book) == "table" then
+    net.gatebooks[id] = { label = tostring(m.label or ("Computer #" .. id)), book = m.book, home = m.home, at = os.clock() }
+    os.queueEvent("hollow_gatebooks")
   elseif m.type == "announce" and type(m.text) == "string" then
     if hollow.announce and not hollow.config.noRemoteAnnounce then hollow.announce(m.text:sub(1, 200), { remote = true, from = m.label }) end
   elseif m.type == "msg" and type(m.text) == "string" then

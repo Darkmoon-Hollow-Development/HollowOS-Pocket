@@ -6,6 +6,27 @@ opens by itself the first time a computer starts after an update.
 The in-game version is `hollow/lib/changelog.lua`; add each release there (newest first) and this
 file is regenerated from it by `build.py`.
 
+## 1.16.1
+
+### Summary
+
+HollowOS Pocket takes up about a quarter less space, so updates fit again.
+
+### Added
+
+- Nothing.
+
+### Changed
+
+- **Smaller install**
+  - The pocket now installs a compact copy of HollowOS: the same code without comments, indentation or spare spaces. It works exactly the same.
+- **Updates**
+  - Updates download the compact copies too, so they need less room.
+
+### Removed
+
+- Nothing.
+
 ## 1.16.0
 
 ### Summary

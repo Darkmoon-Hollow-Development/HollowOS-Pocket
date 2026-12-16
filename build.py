@@ -21,6 +21,29 @@ for dirpath, _, names in sorted(os.walk(SRC)):
         files.append((rel, open(full, encoding="latin-1").read()))
 files.append(("startup.lua", open(os.path.join(ROOT, "startup.lua"), encoding="latin-1").read()))
 
+# The compact copies (dist/): the same code without comments, indentation or spare spaces, on the same
+# lines (tools/minify.py), and only the latest releases in the changelog. They're what gets installed:
+# a ComputerCraft computer only has about 1 MB.
+import sys, shutil
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+from minify import minify
+KEEP_RELEASES = 15
+def trim_changelog(text):
+    starts = [m.start() for m in re.finditer(r"\n  \{\n    version = ", text)]
+    if len(starts) <= KEEP_RELEASES: return text
+    return text[:starts[KEEP_RELEASES]] + "\n}\n"
+def compact(rel, data):
+    if rel == "hollow/lib/changelog.lua": data = trim_changelog(data)
+    return minify(data) if rel.endswith(".lua") else data
+dist = [(rel, compact(rel, d)) for rel, d in files]
+DIST = os.path.join(ROOT, "dist")
+if os.path.isdir(DIST): shutil.rmtree(DIST)
+for rel, d in dist:
+    full = os.path.join(DIST, rel)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    open(full, "w", encoding="latin-1", newline="\n").write(d)
+print("dist: %d KB -> %d KB" % (sum(len(d) for _, d in files) // 1024, sum(len(d) for _, d in dist) // 1024))
+
 # an edition (HollowOS Pocket) has hollow/profile.lua with its own name and version
 PROFILE = os.path.join(SRC, "profile.lua")
 prof = open(PROFILE).read() if os.path.exists(PROFILE) else ""
@@ -30,7 +53,7 @@ display_src = open(DISPLAY_FILE, encoding="latin-1").read() if os.path.exists(DI
 
 version = (re.search(r'version\s*=\s*"([^"]+)"', prof) or re.search(r'local VERSION = "([^"]+)"', open(os.path.join(SRC, "boot.lua")).read())).group(1)
 
-body = ",\n".join(f'  {{ path = "{p}", data = {long_string(d)} }}' for p, d in files)
+body = ",\n".join(f'  {{ path = "{p}", data = {long_string(d)} }}' for p, d in dist)
 
 installer = f'''-- {NAME} {version} installer  |  Darkmoon Hollow Development
 -- Usage:  installer            install or update HollowOS
@@ -132,13 +155,16 @@ if read():lower():sub(1, 1) == "y" then os.reboot() end
 
 # manifest.lua: what the updater compares against (repo root)
 import hashlib
-def entry(rel, data):
-    b = data.encode("latin-1")
-    return '    { path = "%s", size = %d, sha256 = "%s" },' % (rel, len(b), hashlib.sha256(b).hexdigest())
+def entry(rel, data, small):
+    # path/size/sha256: the file as it is (what older HollowOS versions download);
+    # dpath/dsize/dsha256: its compact copy in dist/ (what's installed now)
+    b, c = data.encode("latin-1"), small.encode("latin-1")
+    return '    { path = "%s", size = %d, sha256 = "%s", dpath = "dist/%s", dsize = %d, dsha256 = "%s" },' % (
+        rel, len(b), hashlib.sha256(b).hexdigest(), rel, len(c), hashlib.sha256(c).hexdigest())
 manifest = ["-- HollowOS update manifest. Made by build.py; don't edit by hand.", "{",
             '  version = "%s",' % version, "  files = {"]
-for p, d in files:
-    manifest.append(entry(p, d))
+for (p, d), (_, small) in zip(files, dist):
+    manifest.append(entry(p, d, small))
 manifest.append("  },")
 if display_src:
     db = display_src.encode("latin-1")
